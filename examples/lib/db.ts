@@ -30,8 +30,12 @@ export type ExplorerOptions = Required<
     | "pruneInterval"
     | "maxEvents"
     | "maxMemoryEvents"
+    | "keepHistory"
   >
->;
+> & {
+  /** older versions kept per address with keepHistory, 0 for unlimited */
+  maxVersions: number;
+};
 
 export const DEFAULT_OPTIONS: ExplorerOptions = {
   writeInterval: 100,
@@ -39,7 +43,17 @@ export const DEFAULT_OPTIONS: ExplorerOptions = {
   pruneInterval: 60_000,
   maxEvents: 1_000_000,
   maxMemoryEvents: 10_000,
+  keepHistory: false,
+  maxVersions: 0,
 };
+
+/** Converts explorer options to NostrIDB options (0 maxVersions is unlimited) */
+export function nostrOptions(options: ExplorerOptions): NostrDBOptions {
+  return {
+    ...options,
+    maxVersions: options.maxVersions > 0 ? options.maxVersions : Infinity,
+  };
+}
 
 const STORAGE_KEY = "nostr-idb-explorer";
 const DEFAULT_NAME = "nostr-idb-explorer";
@@ -86,7 +100,7 @@ type Connection =
   | { kind: "snort"; store: SnortStore };
 
 /** Starts a dedicated worker serving one database, see db-worker.ts */
-async function startWorker(name: string, options: ExplorerOptions) {
+async function startWorker(name: string, options: NostrDBOptions) {
   const worker = new Worker(new URL("./db-worker.ts", import.meta.url), {
     type: "module",
     name: `nostr-idb: ${name}`,
@@ -206,6 +220,11 @@ class DBManager {
     return { ...DEFAULT_OPTIONS, ...this.saved.options[name] };
   }
 
+  /** the options a database is set to open with */
+  optionsOf(name: string): ExplorerOptions {
+    return this.optionsFor(name);
+  }
+
   /** the backend a database is set to run on */
   backendOf(name: string): Backend {
     return this.saved.backends[name] ?? "main";
@@ -286,7 +305,7 @@ class DBManager {
           ? this.connectSnort(name)
           : backend === "worker"
             ? track("db", `new Worker() → openDB("${name}")`, () =>
-                startWorker(name, options),
+                startWorker(name, nostrOptions(options)),
               )
             : track(
                 "db",
@@ -294,7 +313,7 @@ class DBManager {
                 () => openDB(name),
                 (db) => `v${db.version}`,
               ).then((db) => {
-                const nostr = new NostrIDB(db, options);
+                const nostr = new NostrIDB(db, nostrOptions(options));
                 return { kind: "main", store: nostr, db, nostr };
               });
       pending = connecting
@@ -512,15 +531,6 @@ export function useLiveStats(interval = 1000): LiveStats | null {
 }
 
 /**
- * Keep the NostrIDB index cache in step with events written by the raw
- * `addEvents()` function, which does not know about the cache
- */
-export function indexEvents(events: StoredEvent[]) {
-  const cache = manager.snapshot.nostr?.indexCache;
-  if (cache) for (const e of events) cache.addEventToIndexes(e);
-}
-
-/**
  * Batch write events with `addEvents()` and update the index cache. A
  * database in a worker has no raw handle, so its events go through `add()`
  * (messages are pipelined, and the worker batches them in its write queue).
@@ -531,6 +541,15 @@ export async function writeEvents(events: StoredEvent[]) {
     await Promise.all(events.map((e) => store.add(e)));
     return;
   }
-  await addEvents(manager.db, events);
-  indexEvents(events);
+  const { keepHistory, maxVersions } = nostrOptions(manager.snapshot.options);
+  const written = await addEvents(manager.db, events, undefined, {
+    keepHistory,
+    maxVersions,
+  });
+  // The raw addEvents() does not know about the NostrIDB index cache. Index
+  // each row under the key it was stored at: older versions kept with
+  // keepHistory are stored under their event id.
+  const cache = manager.snapshot.nostr?.indexCache;
+  if (cache)
+    for (const { key, event } of written) cache.addEventToIndexes(event, key);
 }

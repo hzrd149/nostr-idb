@@ -1,6 +1,6 @@
 import React, { useRef, useState } from "react";
 import { Play, Square } from "lucide-react";
-import { addEvents, getEventUID, type StoredEvent } from "../../src/index.ts";
+import { getEventUID, type StoredEvent } from "../../src/index.ts";
 import { validateEvent } from "../../src/lib/nostr.ts";
 import { Bars } from "../components/charts.tsx";
 import { ResultsView } from "../components/ResultsView.tsx";
@@ -12,7 +12,7 @@ import {
   Stat,
 } from "../components/ui.tsx";
 import { begin } from "../lib/activity.ts";
-import { indexEvents, manager, pendingWrites, useDB } from "../lib/db.ts";
+import { manager, pendingWrites, useDB, writeEvents } from "../lib/db.ts";
 import {
   DEFAULT_GENERATOR,
   GENERATOR_KINDS,
@@ -90,13 +90,12 @@ export function StorePage() {
         const batch = nextBatch(Math.min(batchSize, total - state.done));
         if (!batch.length) break;
         const t0 = performance.now();
-        if (method === "addEvents") await addEvents(manager.db, batch);
+        if (method === "addEvents") await writeEvents(batch);
         else if (worker)
           // pipeline the RPC calls; the worker batches them in its write queue
           await Promise.all(batch.map((e) => manager.store.add(e)));
         else for (const e of batch) await manager.store.add(e);
         state.batches.push(performance.now() - t0);
-        if (method === "addEvents") indexEvents(batch);
         state.done += batch.length;
         if (kept.length < 2000)
           kept.push(...batch.slice(0, 2000 - kept.length));
@@ -358,8 +357,10 @@ export function StorePage() {
         <ResultsView
           events={sample}
           header={sample.length ? <span>sample of written events</span> : null}
-          onDeleted={(uid) =>
-            setSample((s) => s.filter((e) => getEventUID(e) !== uid))
+          onDeleted={(key) =>
+            setSample((s) =>
+              s.filter((e) => getEventUID(e) !== key && e.id !== key),
+            )
           }
         />
       </div>

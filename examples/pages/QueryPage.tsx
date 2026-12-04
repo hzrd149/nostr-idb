@@ -188,8 +188,10 @@ export function QueryPage({
     let count = 0;
     let flush: ReturnType<typeof setTimeout> | undefined;
     setResults([]);
+    // with keepHistory every version of an address is a separate result
+    const keepHistory = manager.snapshot.options.keepHistory;
     const close = openSubscription(manager.store, clean, (event) => {
-      const uid = getEventUID(event);
+      const uid = keepHistory ? event.id : getEventUID(event);
       if (seen.has(uid)) return;
       seen.add(uid);
       buffer.push(event);
@@ -358,8 +360,10 @@ export function QueryPage({
 
       <ResultsView
         events={results}
-        onDeleted={(uid) =>
-          setResults((r) => r.filter((e) => getEventUID(e) !== uid))
+        onDeleted={(key) =>
+          setResults((r) =>
+            r.filter((e) => getEventUID(e) !== key && e.id !== key),
+          )
         }
         header={
           error ? (

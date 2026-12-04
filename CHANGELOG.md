@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+### Examples
+
+- Add `keepHistory` and `maxVersions` to the database options (a history icon marks databases that keep versions). Event details show whether an event is the latest or an older version, how many versions are stored, and a `versions` query; deleting an older version removes only that version.
+- Add a History view, shown while the active database keeps history. It lists every address with stored older versions, checks that the raw IndexedDB rows match what `replaceable()`, `query()`, `count()`, `syncPairs()` and `event(id)` return, shows what changed between versions, and can add newer or late-arriving older versions or delete a version or an address. Event details link to it.
+- Move the Stress tab to the end of the navigation, with History after Query when shown; Alt+number shortcuts follow each tab's position.
+
 ### Features
 
 - Add an opt-in `keepHistory` option (with `maxVersions`) to `NostrIDB`, `WriteQueue` and `addEvents` that keeps every version of replaceable and addressable events. Older versions are stored under their event ID and returned by filter queries, counts, sync pairs, pagination and subscriptions; `replaceable()` still returns the latest. Deleting or pruning an address removes its history.

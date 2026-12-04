@@ -3,6 +3,7 @@ import {
   Cpu,
   Database,
   HardDrive,
+  History,
   Plus,
   Settings,
   Trash2,
@@ -80,6 +81,8 @@ function OptionsPopover({
   const [backend, setBackend] = useState<Backend>(current);
   const set = (k: keyof ExplorerOptions) => (v: number) =>
     setDraft((d) => ({ ...d, [k]: v }));
+  const setKeepHistory = (keepHistory: boolean) =>
+    setDraft((d) => ({ ...d, keepHistory }));
   return (
     <div className="popover" onClick={(e) => e.stopPropagation()}>
       <div className="popover-title">
@@ -127,6 +130,35 @@ function OptionsPopover({
             presets={[5000, 60_000]}
             suffix="ms"
           />
+          <Field label="keepHistory">
+            <Segmented
+              value={draft.keepHistory ? "on" : "off"}
+              onChange={(v) => setKeepHistory(v === "on")}
+              options={[
+                {
+                  value: "off",
+                  label: "latest only",
+                  title:
+                    "a newer replaceable event replaces the stored one; older versions are discarded",
+                },
+                {
+                  value: "on",
+                  label: "keep every version",
+                  title:
+                    "older versions of replaceable events are kept under their event id and returned by queries",
+                },
+              ]}
+            />
+          </Field>
+          {draft.keepHistory && (
+            <NumberField
+              label="maxVersions"
+              value={draft.maxVersions}
+              onChange={set("maxVersions")}
+              presets={[0, 1, 10, 100]}
+              suffix="older versions per address, 0 = unlimited"
+            />
+          )}
         </>
       )}
       <div className="btn-row">
@@ -269,6 +301,8 @@ export function DatabasePicker({ onDone }: { onDone?: () => void }) {
 
 function DatabaseTab({ name }: { name: string }) {
   const { name: active, ready } = useDB();
+  const keepHistory =
+    manager.backendOf(name) !== "snort" && manager.optionsOf(name).keepHistory;
   const [showOptions, setShowOptions] = usePopover();
   const isActive = name === active;
 
@@ -292,6 +326,17 @@ function DatabaseTab({ name }: { name: string }) {
       />
       <span className="db-tab-name">{name}</span>
       <BackendIcon backend={manager.backendOf(name)} />
+      {keepHistory && (
+        <span
+          className="db-tab-worker"
+          title="keeps every version of replaceable events"
+        >
+          <History
+            size={16}
+            aria-label="keeps every version of replaceable events"
+          />
+        </span>
+      )}
       {isActive && (
         <button
           className="db-tab-icon"

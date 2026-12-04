@@ -8,7 +8,12 @@ import React, {
   type ReactNode,
 } from "react";
 import { Inbox, X } from "lucide-react";
-import { getEventUID, type StoredEvent } from "../../src/index.ts";
+import {
+  getEventUID,
+  isAddressKind,
+  type Filter,
+  type StoredEvent,
+} from "../../src/index.ts";
 import { track } from "../lib/activity.ts";
 import { useApp } from "../lib/app.ts";
 import { manager, useDB } from "../lib/db.ts";
@@ -52,7 +57,11 @@ export function ResultsView({
 }: {
   events: StoredEvent[];
   header?: ReactNode;
-  onDeleted?: (uid: string) => void;
+  /**
+   * Called with the deleted key: the event's UID when every version of an
+   * address was deleted, or the event id when only that version was
+   */
+  onDeleted?: (key: string) => void;
   empty?: ReactNode;
 }) {
   const [selected, setSelected] = useState<StoredEvent | null>(null);
@@ -147,9 +156,9 @@ export function ResultsView({
         <EventDetail
           event={selected}
           onClose={() => setSelected(null)}
-          onDeleted={(uid) => {
+          onDeleted={(key) => {
             setSelected(null);
-            onDeleted?.(uid);
+            onDeleted?.(key);
           }}
         />
       )}
@@ -194,6 +203,15 @@ const ResultRow = memo(function ResultRow({
   );
 });
 
+/** Filter matching every stored version of a replaceable event's address */
+function addressFilter(event: StoredEvent): Filter | null {
+  if (!isAddressKind(event.kind)) return null;
+  const filter: Filter = { kinds: [event.kind], authors: [event.pubkey] };
+  if (event.kind >= 30000 && event.kind < 40000)
+    filter["#d"] = [event.tags.find((t) => t[0] === "d")?.[1] ?? ""];
+  return filter;
+}
+
 function EventDetail({
   event,
   onClose,
@@ -201,16 +219,24 @@ function EventDetail({
 }: {
   event: StoredEvent;
   onClose: () => void;
-  onDeleted: (uid: string) => void;
+  onDeleted: (key: string) => void;
 }) {
-  const { openQuery } = useApp();
-  const { db, nostr, worker, backend } = useDB();
+  const { openQuery, openHistory } = useApp();
+  const { db, nostr, worker, backend, store, options } = useDB();
   const uid = getEventUID(event);
+  const address = useMemo(() => addressFilter(event), [event]);
   const [stored, setStored] = useState<{
+    /** primary key the row is stored under */
+    key?: string;
     tags?: string[];
     used?: number;
     inMemory: boolean;
     missing?: boolean;
+  } | null>(null);
+  /** stored versions of a replaceable event's address */
+  const [versions, setVersions] = useState<{
+    count: number;
+    latest: boolean;
   } | null>(null);
   const [view, setView] = useState<"fields" | "json">("fields");
   const bodyRef = useRef<HTMLDivElement>(null);
@@ -218,21 +244,47 @@ function EventDetail({
   useEffect(() => {
     if (!db || !nostr) return;
     let cancel = false;
-    Promise.all([db.get("events", uid), db.get("used", uid)]).then(
-      ([row, used]) => {
-        if (cancel) return;
-        setStored({
-          tags: row?.tags,
-          used: used?.date,
-          inMemory: nostr.eventMap.has(uid),
-          missing: !row,
-        });
-      },
-    );
+    // Older versions kept with keepHistory are stored under their event id,
+    // so look the row up by id rather than by UID
+    db.getKeyFromIndex("events", "id", event.id).then(async (key) => {
+      const [row, used] = await Promise.all([
+        key ? db.get("events", key) : undefined,
+        db.get("used", uid),
+      ]);
+      if (cancel) return;
+      setStored({
+        key,
+        tags: row?.tags,
+        used: used?.date,
+        inMemory: !!key && nostr.eventMap.has(key),
+        missing: !row,
+      });
+    });
     return () => {
       cancel = true;
     };
-  }, [db, nostr, uid]);
+  }, [db, nostr, uid, event.id]);
+
+  useEffect(() => {
+    setVersions(null);
+    if (!store || !address) return;
+    let cancel = false;
+    const d = address["#d"]?.[0];
+    Promise.all([
+      store.count(address),
+      store.replaceable(event.kind, event.pubkey, d),
+    ])
+      .then(([count, latest]) => {
+        if (!cancel) setVersions({ count, latest: latest?.id === event.id });
+      })
+      .catch(() => {});
+    return () => {
+      cancel = true;
+    };
+  }, [store, address, event]);
+
+  /** an older version kept by keepHistory, rather than the address's latest */
+  const olderVersion = !!versions && !versions.latest;
 
   const q = (filter: object) => openQuery([{ ...filter, limit: 200 }]);
 
@@ -276,6 +328,33 @@ function EventDetail({
               <>
                 <dt>uid</dt>
                 <dd className="mono">{uid}</dd>
+              </>
+            )}
+            {address && (
+              <>
+                <dt>version</dt>
+                <dd
+                  className="clickable"
+                  title="query every stored version of this address"
+                  onClick={() => q(address)}
+                >
+                  {versions === null ? (
+                    <span className="spinner" />
+                  ) : (
+                    <>
+                      {versions.latest ? (
+                        <span className="good">latest</span>
+                      ) : (
+                        <span className="warn">older version</span>
+                      )}
+                      {" · "}
+                      {versions.count} stored
+                      {backend !== "snort" && !options.keepHistory && (
+                        <span className="muted"> · keepHistory off</span>
+                      )}
+                    </>
+                  )}
+                </dd>
               </>
             )}
             <dt>pubkey</dt>
@@ -346,14 +425,23 @@ function EventDetail({
             ) : (
               <>
                 <div className="stored-flags">
+                  <span className="on" title="primary key of the IndexedDB row">
+                    key{" "}
+                    {stored.key === uid
+                      ? "uid"
+                      : stored.key === event.id
+                        ? "event id"
+                        : shortHex(stored.key ?? "", 12)}
+                  </span>
                   <span className={stored.inMemory ? "on" : ""}>eventMap</span>
                   <span className={stored.used ? "on" : ""}>
                     used {stored.used ? reltime(stored.used) + " ago" : "never"}
                   </span>
                 </div>
                 <div className="stored-tags">
-                  {stored.tags?.map((t) => (
-                    <code key={t}>
+                  {stored.tags?.map((t, i) => (
+                    // an event can repeat a tag, e.g. the same p tag twice
+                    <code key={`${i}:${t}`}>
                       {t.length > 24 ? t.slice(0, 24) + "…" : t}
                     </code>
                   ))}
@@ -377,8 +465,34 @@ function EventDetail({
         >
           kind+author
         </button>
+        {address && (
+          <button className="btn" onClick={() => q(address)}>
+            versions
+          </button>
+        )}
+        {address && options.keepHistory && !worker && backend !== "snort" && (
+          <button
+            className="btn"
+            title="inspect and manage every version in the History view"
+            onClick={() => openHistory(uid)}
+          >
+            history
+          </button>
+        )}
         <ConfirmButton
           onConfirm={async () => {
+            if (olderVersion) {
+              // deleteEvent(uid) would delete the whole address, so delete
+              // just this version by its id
+              await track(
+                "delete",
+                `deleteByFilters({ ids: [${shortHex(event.id, 12)}] })`,
+                () => manager.store.deleteByFilters({ ids: [event.id] }),
+                (n) => (n ? "deleted" : "not found"),
+              );
+              onDeleted(event.id);
+              return;
+            }
             await track(
               "delete",
               `deleteEvent(${shortHex(uid, 12)})`,
@@ -388,7 +502,11 @@ function EventDetail({
             onDeleted(uid);
           }}
         >
-          delete
+          {olderVersion
+            ? "delete version"
+            : versions && versions.count > 1
+              ? `delete all ${versions.count} versions`
+              : "delete"}
         </ConfirmButton>
       </div>
     </aside>

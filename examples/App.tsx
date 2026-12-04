@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from "react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
 import {
   Search,
   CirclePlus,
@@ -7,6 +7,7 @@ import {
   ChartPie,
   RefreshCw,
   Database,
+  History,
   type LucideIcon,
 } from "lucide-react";
 import type { Filter } from "../src/index.ts";
@@ -16,6 +17,7 @@ import { AppCtx, type Tab } from "./lib/app.ts";
 import { manager, useDB, useLiveStats } from "./lib/db.ts";
 import { useFrameLag } from "./lib/lag.ts";
 import { fmtBytes, fmtNum } from "./lib/nostr.ts";
+import { HistoryPage } from "./pages/HistoryPage.tsx";
 import { ImportPage } from "./pages/ImportPage.tsx";
 import { InspectPage } from "./pages/InspectPage.tsx";
 import { QueryPage } from "./pages/QueryPage.tsx";
@@ -23,14 +25,23 @@ import { StorePage } from "./pages/StorePage.tsx";
 import { StressPage } from "./pages/StressPage.tsx";
 import { SyncPage } from "./pages/SyncPage.tsx";
 
-const TABS: { tab: Tab; icon: LucideIcon; label: string; key: string }[] = [
-  { tab: "query", icon: Search, label: "Query", key: "1" },
-  { tab: "store", icon: CirclePlus, label: "Store", key: "2" },
-  { tab: "import", icon: Download, label: "Import", key: "3" },
-  { tab: "sync", icon: RefreshCw, label: "Sync", key: "4" },
-  { tab: "stress", icon: Zap, label: "Stress", key: "5" },
-  { tab: "inspect", icon: ChartPie, label: "Inspect", key: "6" },
+/** Nav tabs in order; Alt+1… shortcuts follow each tab's shown position */
+const TABS: { tab: Tab; icon: LucideIcon; label: string }[] = [
+  { tab: "query", icon: Search, label: "Query" },
+  // only shown while the active database keeps replaceable event history
+  { tab: "history", icon: History, label: "History" },
+  { tab: "store", icon: CirclePlus, label: "Store" },
+  { tab: "import", icon: Download, label: "Import" },
+  { tab: "sync", icon: RefreshCw, label: "Sync" },
+  { tab: "inspect", icon: ChartPie, label: "Inspect" },
+  { tab: "stress", icon: Zap, label: "Stress" },
 ];
+
+/** Whether the active database keeps every version of replaceable events */
+function useKeepsHistory() {
+  const { backend, options } = useDB();
+  return backend !== "snort" && options.keepHistory;
+}
 
 function Header() {
   const stats = useLiveStats(1000);
@@ -127,7 +138,23 @@ function NoDatabase() {
 
 export default function App() {
   const { name } = useDB();
+  const keepsHistory = useKeepsHistory();
   const [tab, setTab] = useState<Tab>("query");
+  const tabs = useMemo(
+    () => TABS.filter((t) => t.tab !== "history" || keepsHistory),
+    [keepsHistory],
+  );
+  const [historyRequest, setHistoryRequest] = useState<{
+    uid: string;
+    nonce: number;
+  } | null>(null);
+  const tabsRef = useRef(tabs);
+  tabsRef.current = tabs;
+
+  // leave the history view when the active database stops keeping history
+  useEffect(() => {
+    if (!keepsHistory && tab === "history") setTab("query");
+  }, [keepsHistory, tab]);
   const [request, setRequest] = useState<{
     filters: Filter[];
     nonce: number;
@@ -137,7 +164,7 @@ export default function App() {
     manager.init();
     const onKey = (e: KeyboardEvent) => {
       if (!e.altKey) return;
-      const t = TABS.find((t) => t.key === e.key);
+      const t = tabsRef.current[Number(e.key) - 1];
       if (t) {
         e.preventDefault();
         setTab(t.tab);
@@ -155,6 +182,10 @@ export default function App() {
         setRequest({ filters, nonce: Date.now() });
         setTab("query");
       },
+      openHistory: (uid: string) => {
+        setHistoryRequest({ uid, nonce: Date.now() });
+        setTab("history");
+      },
     }),
     [tab],
   );
@@ -164,12 +195,12 @@ export default function App() {
       <div className="app">
         <Header />
         <nav className="nav">
-          {TABS.map((t) => (
+          {tabs.map((t, i) => (
             <button
               key={t.tab}
               className={tab === t.tab ? "on" : ""}
               onClick={() => setTab(t.tab)}
-              title={`Alt+${t.key}`}
+              title={`Alt+${i + 1}`}
             >
               <t.icon className="nav-icon" size={22} />
               {t.label}
@@ -197,6 +228,14 @@ export default function App() {
               <div className="tab" hidden={tab !== "inspect"}>
                 <InspectPage active={tab === "inspect"} />
               </div>
+              {keepsHistory && (
+                <div className="tab" hidden={tab !== "history"}>
+                  <HistoryPage
+                    active={tab === "history"}
+                    request={historyRequest}
+                  />
+                </div>
+              )}
             </>
           ) : (
             <NoDatabase />

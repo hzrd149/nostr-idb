@@ -631,8 +631,10 @@ export function SyncPage() {
               <span>{fmtNum(feed.length)} latest pulled</span>
             ) : null
           }
-          onDeleted={(uid) =>
-            setFeed((f) => f.filter((e) => getEventUID(e) !== uid))
+          onDeleted={(key) =>
+            setFeed((f) =>
+              f.filter((e) => getEventUID(e) !== key && e.id !== key),
+            )
           }
         />
       </div>
