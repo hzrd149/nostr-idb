@@ -74,10 +74,7 @@ function errorText(error: unknown) {
 
 export function SyncPage() {
   const { ready } = useDB();
-  const [relays, setRelays] = useState<string[]>([
-    "wss://relay.ditto.pub",
-    "wss://nos.lol",
-  ]);
+  const [relays, setRelays] = useState<string[]>(["wss://relay.ditto.pub"]);
   const [filters, setFilters] = useState<Filter[]>([
     { kinds: [1], since: Math.floor(Date.now() / 1000) - 3600 },
   ]);
@@ -146,9 +143,9 @@ export function SyncPage() {
       s.inventoryMs = ms;
       record(
         "sync",
-        "getSyncPairs() local inventory",
+        "syncPairs() local inventory",
         ms,
-        `${fmtNum(n)} events`,
+        `${fmtNum(n)} ID/timestamp pairs`,
       );
       repaint();
     };
@@ -466,11 +463,17 @@ export function SyncPage() {
           <div className="run-panel">
             <div className="stats">
               <Stat
-                label="local matches"
+                label="local sync pairs"
                 value={
                   session.local === undefined ? "…" : fmtNum(session.local)
                 }
               />
+              {session.inventoryMs !== undefined && (
+                <Stat
+                  label="inventory read"
+                  value={fmtMs(session.inventoryMs)}
+                />
+              )}
               <Stat
                 label="relay only"
                 value={fmtNum(sum("relayOnly"))}

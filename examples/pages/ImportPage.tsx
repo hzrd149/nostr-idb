@@ -12,6 +12,7 @@ import { manager, useDB, writeEvents } from "../lib/db.ts";
 import { PRESET_RELAYS } from "../lib/pool.ts";
 import { filterSummary, fmtMs, fmtNum } from "../lib/nostr.ts";
 import { ImportSession, type ImportMode } from "../lib/relay.ts";
+import { IdbSyncStore } from "../lib/idb-store.ts";
 
 type Sink = "nostr.add" | "addEvents";
 
@@ -106,7 +107,7 @@ export function ImportPage() {
     const s = new ImportSession(
       relays,
       clean,
-      { mode, maxPerRelay },
+      { mode, maxPerRelay, syncStore: new IdbSyncStore(manager.store) },
       (event) => {
         perSecond.current++;
         feedRef.current.push(event);
@@ -151,6 +152,12 @@ export function ImportPage() {
             { value: "live", label: "live stream" },
           ]}
         />
+        {mode !== "live" && (
+          <p className="muted">
+            Relays advertising NIP-77 compare local sync pairs and send only
+            missing events. Other relays use REQ.
+          </p>
+        )}
         {mode === "backfill" && (
           <NumberField
             label="max / relay"
@@ -230,11 +237,12 @@ export function ImportPage() {
                       />
                     </span>
                     <span className="relay-table-url">
-                      {r.url.replace("wss://", "")}
+                      {r.url.replace("wss://", "")}{" "}
+                      {r.method && <small>{r.method}</small>}
                     </span>
                     <span>{fmtNum(r.received)}</span>
                     <span className="muted">{fmtNum(r.duplicates)}</span>
-                    <span>{r.pages}</span>
+                    <span>{r.method === "REQ" ? r.pages : "–"}</span>
                     <span>
                       {r.connectMs !== undefined ? fmtMs(r.connectMs) : "–"}
                     </span>

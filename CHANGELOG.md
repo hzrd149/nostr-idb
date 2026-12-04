@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+### Examples
+
+- Snapshot and backfill imports use a shared sync-pair inventory to pull missing events from relays advertising NIP-77. The Import tab shows the protocol used for each relay.
+- Show the local sync-pair count and inventory read time on the Sync tab; remove `nos.lol` from its default relay selection.
+
 ### Features
 
 - Add key-only NIP-77 sync inventories to the IndexedDB and worker APIs. The example sync adapter now fetches event bodies on demand for transfers.
