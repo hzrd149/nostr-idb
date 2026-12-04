@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 6.1.0
+
 ### Examples
 
 - Snapshot and backfill imports use a shared sync-pair inventory to pull missing events from relays advertising NIP-77. The Import tab shows the protocol used for each relay.
