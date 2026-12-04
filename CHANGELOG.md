@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 6.2.0
+
 ### Examples
 
 - Add `keepHistory` and `maxVersions` to the database options; a history icon marks databases that keep versions. Event details show whether an event is the latest or an older version and how many versions are stored, with a `versions` query. Deleting from event details removes exactly that event.
