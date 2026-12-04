@@ -1,5 +1,6 @@
 import type { StoredEvent } from "../lib/nostr.js";
 import { isAddressableKind, isReplaceableKind } from "../lib/nostr.js";
+import { getEventUID, isAddressKind } from "./common.js";
 import type { Filter } from "../lib/nostr.js";
 import { IndexCache } from "../cache/index-cache.js";
 import { getIdsForFilter, getIdsForFilters } from "./query-filter.js";
@@ -7,7 +8,8 @@ import type { NostrIDBDatabase } from "./schema.js";
 import { startTimer } from "../debug.js";
 
 /**
- * Delete a single event by its ID or UID
+ * Delete a single event by its ID or UID. Deleting the latest version of a
+ * replaceable event by its UID also deletes its archived versions.
  * @param db - The database instance
  * @param eventId - The event ID or UID to delete
  * @param indexCache - Optional index cache to update
@@ -31,15 +33,23 @@ export async function deleteEvent(
       return false;
     }
 
-    // Delete the event
-    await objectStore.delete(eventId);
+    // Delete the event and, for an address, its archived versions
+    const removed = [{ key: eventId, event: existingEvent.event }];
+    if (
+      existingEvent.address === undefined &&
+      isAddressKind(existingEvent.event.kind) &&
+      eventId === getEventUID(existingEvent.event)
+    ) {
+      for (const row of await objectStore.index("address").getAll(eventId))
+        removed.push({ key: row.event.id, event: row.event });
+    }
+    await Promise.all(removed.map(({ key }) => objectStore.delete(key)));
     await transaction.commit();
     await transaction.done;
 
     // Update index cache if provided
     if (indexCache) {
-      const event = existingEvent.event;
-      indexCache.removeEvent(event);
+      for (const { key, event } of removed) indexCache.removeEvent(event, key);
     }
 
     return true;
@@ -123,8 +133,8 @@ export async function deleteAllReplaceable(
 
     // Update index cache if provided
     if (indexCache && eventsToDelete.length > 0) {
-      for (const { event } of eventsToDelete) {
-        indexCache.removeEvent(event);
+      for (const { event, uid } of eventsToDelete) {
+        indexCache.removeEvent(event, uid);
       }
     }
 
@@ -186,13 +196,13 @@ export async function deleteEventsByIds(
     const objectStore = transaction.objectStore("events");
 
     let deletedCount = 0;
-    const eventsToDelete: StoredEvent[] = [];
+    const eventsToDelete: { event: StoredEvent; key: string }[] = [];
 
     // Collect events to delete and their data for cache update
     for (const eventId of eventIds) {
       const eventData = await objectStore.get(eventId);
       if (eventData) {
-        eventsToDelete.push(eventData.event);
+        eventsToDelete.push({ event: eventData.event, key: eventId });
         await objectStore.delete(eventId);
         deletedCount++;
       }
@@ -203,8 +213,8 @@ export async function deleteEventsByIds(
 
     // Update index cache if provided
     if (indexCache && eventsToDelete.length > 0) {
-      for (const event of eventsToDelete) {
-        indexCache.removeEvent(event);
+      for (const { event, key } of eventsToDelete) {
+        indexCache.removeEvent(event, key);
       }
     }
 

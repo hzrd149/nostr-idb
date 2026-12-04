@@ -148,8 +148,9 @@ export class IndexCache {
     this.pruneIndexes();
   }
 
-  addEventToIndexes(event: StoredEvent) {
-    const uid = getEventUID(event);
+  /** Add an event to cached indexes under its storage key (defaults to its UID) */
+  addEventToIndexes(event: StoredEvent, key: string = getEventUID(event)) {
+    const uid = key;
     this.getKindIndex(event.kind)?.add(uid);
     this.getPubkeyIndex(event.pubkey)?.add(uid);
 
@@ -159,8 +160,9 @@ export class IndexCache {
     }
   }
 
-  removeEvent(event: StoredEvent) {
-    const uid = getEventUID(event);
+  /** Remove an event from cached indexes under its storage key (defaults to its UID) */
+  removeEvent(event: StoredEvent, key: string = getEventUID(event)) {
+    const uid = key;
     this.getKindIndex(event.kind)?.delete(uid);
     this.getPubkeyIndex(event.pubkey)?.delete(uid);
 

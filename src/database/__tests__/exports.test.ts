@@ -9,6 +9,7 @@ describe("exports", () => {
         "INDEXABLE_TAGS",
         "NOSTR_IDB_NAME",
         "NOSTR_IDB_VERSION",
+        "StorageKeySymbol",
         "addEvents",
         "clearDB",
         "configureDiagnostics",
@@ -33,8 +34,10 @@ describe("exports", () => {
         "getIdsForFilter",
         "getIdsForFilters",
         "getReplaceableEvents",
+        "getStorageKey",
         "getSyncPairsForFilter",
         "getSyncPairsForFilters",
+        "isAddressKind",
         "iterateEventPages",
         "iterateEvents",
         "openDB",
@@ -45,6 +48,7 @@ describe("exports", () => {
         "queryForTagAnd",
         "queryForTime",
         "setEventMetadata",
+        "setStorageKey",
         "updateUsed",
       ]
     `);

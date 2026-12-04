@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+### Features
+
+- Add an opt-in `keepHistory` option (with `maxVersions`) to `NostrIDB`, `WriteQueue` and `addEvents` that keeps every version of replaceable and addressable events. Older versions are stored under their event ID and returned by filter queries, counts, sync pairs, pagination and subscriptions; `replaceable()` still returns the latest. Deleting or pruning an address removes its history.
+- `addEvents` resolves with the rows it wrote and their storage keys.
+- Database version 4 adds a sparse `address` index over archived versions.
+
+### Bug Fixes
+
+- Events flushed after a query cached the author, kind or tag indexes while they were still pending are no longer missing from later cached queries.
+- Exact-ID filters resolve to the row's storage key.
+
 ## 6.1.0
 
 ### Examples

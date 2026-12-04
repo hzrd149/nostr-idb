@@ -1,7 +1,7 @@
 import type { IDBPObjectStore } from "idb";
 import { startTimer } from "../debug.js";
 import { matchFilter, type Filter, type StoredEvent } from "../lib/nostr.js";
-import { getEventUID, INDEXABLE_TAGS } from "./common.js";
+import { getEventUID, INDEXABLE_TAGS, isAddressKind } from "./common.js";
 import type { NostrIDBDatabase, Schema } from "./schema.js";
 
 /** A NIP-77 inventory item, identified by its event ID rather than its storage UID. */
@@ -60,16 +60,21 @@ export function getSyncPairsForFilter(db: NostrIDBDatabase, filter: Filter) {
   return getSyncPairsForFilters(db, [filter]);
 }
 
-/** Read a union of inventories from one snapshot. Pending writes shadow stored UIDs. */
+/**
+ * Read a union of inventories from one snapshot. Pending writes shadow stored
+ * UIDs; with `keepHistory`, pending replaceable versions are added alongside
+ * the stored ones instead, matching how they will be written.
+ */
 export async function getSyncPairsForFilters(
   db: NostrIDBDatabase,
   filters: Filter[],
   pending: readonly StoredEvent[] = [],
+  keepHistory = false,
 ): Promise<SyncPair[]> {
   if (!filters.length) throw new Error("No Filters");
   const end = startTimer("getSyncPairsForFilters", db.name);
   try {
-    return await readInventory(db, filters, pending);
+    return await readInventory(db, filters, pending, keepHistory);
   } finally {
     end();
   }
@@ -79,9 +84,15 @@ async function readInventory(
   db: NostrIDBDatabase,
   filters: Filter[],
   pending: readonly StoredEvent[],
+  keepHistory: boolean,
 ) {
   const tx = db.transaction("events", "readonly");
-  const pendingByUid = new Map(pending.map((e) => [getEventUID(e), e]));
+  const pendingByUid = new Map(
+    pending.map((e) => [
+      keepHistory && isAddressKind(e.kind) ? e.id : getEventUID(e),
+      e,
+    ]),
+  );
   const selected = new Map<string, number>();
   for (const filter of filters) {
     const { since, until, limit } = filter;
@@ -162,7 +173,11 @@ async function readInventory(
     }
   }
   await tx.done;
-  return pairs.sort(
+  // With history a pending re-add of the stored latest version is listed twice
+  const unique = keepHistory
+    ? Array.from(new Map(pairs.map((pair) => [pair.id, pair])).values())
+    : pairs;
+  return unique.sort(
     (a, b) => a.created_at - b.created_at || indexedDB.cmp(a.id, b.id),
   );
 }

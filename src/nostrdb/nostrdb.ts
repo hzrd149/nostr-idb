@@ -9,7 +9,12 @@ import type { Filter } from "../lib/nostr.js";
 
 import { IndexCache } from "../cache/index-cache.js";
 import { WriteQueue } from "../cache/write-queue.js";
-import { getEventUID } from "../database/common.js";
+import {
+  getEventUID,
+  getStorageKey,
+  isAddressKind,
+  setStorageKey,
+} from "../database/common.js";
 import { getSyncPairsForFilters } from "../database/query-sync.js";
 import {
   deleteAllEvents,
@@ -85,6 +90,15 @@ export type NostrDBOptions<
   maxEvents?: number;
   /** Maximum event bodies retained in memory. Defaults to maxEvents. */
   maxMemoryEvents?: number;
+  /**
+   * Keep every version of replaceable and addressable events. Older versions
+   * are stored under their event ID and are returned by filter queries, so
+   * callers must deduplicate. `replaceable()` still returns the latest.
+   * Defaults to false.
+   */
+  keepHistory?: boolean;
+  /** Maximum older versions kept per address when keepHistory is on. Defaults to Infinity */
+  maxVersions?: number;
 };
 
 const defaultOptions: Required<Omit<NostrDBOptions, "metadata">> = {
@@ -94,6 +108,8 @@ const defaultOptions: Required<Omit<NostrDBOptions, "metadata">> = {
   pruneInterval: 1000 * 60,
   maxEvents: 10000,
   maxMemoryEvents: 10000,
+  keepHistory: false,
+  maxVersions: Infinity,
 };
 
 const log = logger.extend("nostridb");
@@ -148,12 +164,30 @@ export class NostrIDB<
 
     if (db) {
       this.db = db;
-      this.writeQueue = new WriteQueue<TEvent>(db);
+      this.writeQueue = this.createWriteQueue(db);
     }
     this.indexCache = new IndexCache();
     this.indexCache.max = this.options.cacheIndexes;
 
     this.start();
+  }
+
+  private createWriteQueue(db: NostrIDBDatabase) {
+    const { keepHistory, maxVersions } = this.options;
+    const queue = new WriteQueue<TEvent>(db, { keepHistory, maxVersions });
+    // Indexes cached while events were pending were read without them, and
+    // archiving moves displaced versions to new keys: index what was written.
+    queue.onWritten = (rows) => {
+      for (const { key, event } of rows)
+        this.indexCache.addEventToIndexes(event, key);
+    };
+    return queue;
+  }
+
+  /** Key used to deduplicate pending and stored events in results */
+  private resultKey(event: TEvent): string {
+    // With history every version is a distinct result
+    return this.options.keepHistory ? event.id : getEventUID(event);
   }
 
   private async getDb() {
@@ -164,7 +198,7 @@ export class NostrIDB<
   private async getWriteQueue() {
     if (this.writeQueue) return this.writeQueue;
     const db = await this.getDb();
-    this.writeQueue = new WriteQueue<TEvent>(db);
+    this.writeQueue = this.createWriteQueue(db);
     return this.writeQueue;
   }
 
@@ -242,15 +276,26 @@ export class NostrIDB<
         const row = needsStoredEvent
           ? await (await this.getDb()).get("events", uid)
           : undefined;
-        if (
-          [pending, row?.event].some(
-            (current) =>
-              current &&
-              current.id !== event.id &&
-              current.created_at >= event.created_at,
-          )
-        )
-          return true;
+        const superseded = [pending, row?.event].some(
+          (current) =>
+            current &&
+            current.id !== event.id &&
+            current.created_at >= event.created_at,
+        );
+        if (superseded) {
+          if (!this.options.keepHistory) return true;
+          return this.addOlderVersion(event, snapshot);
+        }
+        if (this.options.keepHistory && isAddressKind(event.kind)) {
+          // The current latest version is archived under its event ID
+          const displaced = [pending, row?.event]
+            .filter((current) => current && current.id !== event.id)
+            .sort((a, b) => b!.created_at - a!.created_at)[0];
+          if (displaced) {
+            setStorageKey(displaced, displaced.id);
+            this.indexCache.addEventToIndexes(displaced, displaced.id);
+          }
+        }
         if (sidecar === undefined) {
           sidecar =
             pending?.id === event.id && queue.hasMetadata(event.id)
@@ -279,6 +324,37 @@ export class NostrIDB<
     });
   }
 
+  /** Queue an older version of an address to be archived (keepHistory only). */
+  private async addOlderVersion(
+    event: TEvent,
+    snapshot: unknown,
+  ): Promise<boolean> {
+    const queue = await this.getWriteQueue();
+    const db = await this.getDb();
+    const stored = await db.getFromIndex("events", "id", event.id);
+    const pending = queue.pendingEvents().some((e) => e.id === event.id);
+    let sidecar = snapshot;
+    if (sidecar === undefined)
+      sidecar =
+        pending && queue.hasMetadata(event.id)
+          ? queue.getMetadata(event.id)
+          : stored?.metadata;
+    setStorageKey(event, event.id);
+    this.attachMetadata(event, sidecar);
+    if (!stored || snapshot !== undefined) {
+      if (snapshot === undefined) queue.addEvent(event);
+      else queue.addEvent(event, snapshot);
+    }
+    this.indexCache.addEventToIndexes(event, event.id);
+    this.addToEventMaps([event]);
+    if (!stored && !pending) {
+      for (const sub of this.subscriptions.values()) {
+        if (sub.event && matchFilters(sub.filters, event)) sub.event(event);
+      }
+    }
+    return true;
+  }
+
   private attachMetadata(event: TEvent, metadata: unknown) {
     this.options.metadata.attach?.(
       event,
@@ -288,6 +364,8 @@ export class NostrIDB<
 
   private readEvent: EventReader<TEvent> = (row) => {
     const event = row.event as TEvent;
+    // Archived versions are stored under their event ID
+    if (row.address !== undefined) setStorageKey(event, event.id);
     this.attachMetadata(event, row.metadata);
     return event;
   };
@@ -380,11 +458,15 @@ export class NostrIDB<
       this.addToEventMaps(filterEvents);
 
       // Combine and deduplicate events
-      const idsFromQueue = new Set(eventsFromQueue.map((e) => getEventUID(e)));
+      const idsFromQueue = new Set(
+        eventsFromQueue.map((e) => this.resultKey(e)),
+      );
       const events =
         eventsFromQueue.length > 0
           ? [
-              ...filterEvents.filter((e) => !idsFromQueue.has(getEventUID(e))),
+              ...filterEvents.filter(
+                (e) => !idsFromQueue.has(this.resultKey(e)),
+              ),
               ...eventsFromQueue,
             ]
           : filterEvents;
@@ -404,6 +486,7 @@ export class NostrIDB<
         db,
         Array.isArray(filters) ? filters : [filters],
         queue.pendingEvents(),
+        this.options.keepHistory,
       ),
     );
   }
@@ -469,7 +552,7 @@ export class NostrIDB<
 
     const sub = this.subscribeInternal(f, {
       event: (event) => {
-        const uid = getEventUID(event);
+        const uid = this.resultKey(event);
         if (seenUids.has(uid)) return;
         seenUids.add(uid);
         queue.push(event);
@@ -542,8 +625,9 @@ export class NostrIDB<
     const db = await this.getDb();
     const deleted = await deleteEvent(db, eventId, this.indexCache);
 
-    // Remove from in-memory event map
+    // Remove from in-memory event map, including archived versions of an address
     this.eventMap.delete(eventId);
+    if (deleted && eventId.includes(":")) this.evictAddress(eventId);
 
     return deleted;
   }
@@ -567,9 +651,18 @@ export class NostrIDB<
       // Remove from in-memory event map
       const uid = `${kind}:${pubkey}:${identifier ?? ""}`;
       this.eventMap.delete(uid);
+      this.evictAddress(uid);
     }
 
     return deleted;
+  }
+
+  /** Remove cached archived versions of an address */
+  private evictAddress(uid: string) {
+    if (!this.options.keepHistory) return;
+    for (const [key, event] of this.eventMap) {
+      if (key !== uid && getEventUID(event) === uid) this.eventMap.delete(key);
+    }
   }
 
   /** Delete events matching the given filters */
@@ -624,7 +717,7 @@ export class NostrIDB<
       const retained = new Map<string, TEvent>();
       for (let i = events.length - 1; i >= 0; i--) {
         const event = events[i];
-        const uid = getEventUID(event);
+        const uid = getStorageKey(event);
         if (!retained.has(uid)) retained.set(uid, event);
         if (retained.size === max) {
           map.clear();
@@ -642,7 +735,7 @@ export class NostrIDB<
     // over deleted Map entries (especially costly for large Firefox caches).
     let oldest: MapIterator<string> | undefined;
     for (const event of events) {
-      const uid = getEventUID(event);
+      const uid = getStorageKey(event);
       map.delete(uid);
       map.set(uid, event);
       while (map.size > max) {
@@ -705,14 +798,14 @@ export class NostrIDB<
 
           if (sub.event && !sub.closed) {
             const idsFromQueue = new Set(
-              eventsFromQueue.map((e) => getEventUID(e)),
+              eventsFromQueue.map((e) => this.resultKey(e)),
             );
 
             const events =
               eventsFromQueue.length > 0
                 ? [
                     ...filterEvents.filter(
-                      (e) => !idsFromQueue.has(getEventUID(e)),
+                      (e) => !idsFromQueue.has(this.resultKey(e)),
                     ),
                     ...eventsFromQueue,
                   ]

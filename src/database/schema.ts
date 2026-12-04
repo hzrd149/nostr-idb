@@ -11,6 +11,8 @@ export interface Schema extends DBSchema {
       event: StoredEvent;
       tags: string[];
       metadata?: unknown;
+      /** Address UID of an archived (non-latest) replaceable version */
+      address?: string;
     };
     indexes: {
       id: string;
@@ -18,6 +20,7 @@ export interface Schema extends DBSchema {
       kind: number;
       created_at: number;
       tags: string;
+      address: string;
     };
   };
   used: {

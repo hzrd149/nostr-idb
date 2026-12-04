@@ -6,9 +6,11 @@ import { NostrIDBDatabase } from "./schema.js";
 const log = logger.extend("prune");
 
 /**
- * Remove a number of events from the database based on when they were last used
+ * Remove a number of events from the database based on when they were last used.
+ * Pruning an address also removes its archived versions.
  * @param db the database
  * @param maxEvents the max number of events to leave in the db
+ * @returns the storage keys that were removed
  */
 export async function pruneLastUsed(
   db: NostrIDBDatabase,
@@ -40,7 +42,11 @@ export async function pruneLastUsed(
         if (row && skip(row.event)) continue;
       }
       uidsToDelete.push(uid);
-      i--;
+      // Archived versions are deleted with their address and count toward the total
+      const archived = uid.includes(":")
+        ? await db.countFromIndex("events", "address", uid)
+        : 0;
+      i -= 1 + archived;
     }
 
     if (uidsToDelete.length === 0) return [];
@@ -49,20 +55,33 @@ export async function pruneLastUsed(
     const usedTransaction = db.transaction("used", "readwrite");
 
     const promises: Promise<void>[] = [];
+    const archivedKeys: string[] = [];
+    const addressIndex = eventsTransaction.store.index("address");
     for (const uid of uidsToDelete) {
       promises.push(eventsTransaction.store.delete(uid));
       promises.push(usedTransaction.store.delete(uid));
+      // Archived versions follow their address
+      if (uid.includes(":"))
+        promises.push(
+          addressIndex.getAllKeys(uid).then(async (keys) => {
+            archivedKeys.push(...keys);
+            await Promise.all(
+              keys.map((key) => eventsTransaction.store.delete(key)),
+            );
+          }),
+        );
     }
 
-    eventsTransaction.commit();
+    // The events transaction auto-commits once the archived-version lookups
+    // have queued their deletes; an explicit commit would cut them off.
     usedTransaction.commit();
     await Promise.all([
       ...promises,
       eventsTransaction.done,
       usedTransaction.done,
     ]);
-    log(`Removed ${uidsToDelete.length} old events`);
-    return uidsToDelete;
+    log(`Removed ${uidsToDelete.length + archivedKeys.length} old events`);
+    return [...uidsToDelete, ...archivedKeys];
   } finally {
     end();
   }

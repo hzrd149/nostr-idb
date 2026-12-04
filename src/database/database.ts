@@ -11,7 +11,7 @@ import { NostrIDBDatabase, Schema } from "./schema.js";
 import { startTimer } from "../debug.js";
 
 export const NOSTR_IDB_NAME = "nostr-idb";
-export const NOSTR_IDB_VERSION = 3;
+export const NOSTR_IDB_VERSION = 4;
 
 /** Open a database with the given name and version */
 export async function openDB(
@@ -46,6 +46,13 @@ export async function openDB(
 
         // Migrate replaceable event UIDs for v3
         if (oldVersion <= 2) await migrateReplaceableEventUIDs(transaction);
+
+        // v4: sparse index over archived replaceable versions
+        if (oldVersion < 4 && db.objectStoreNames.contains("events")) {
+          const events = transaction.objectStore("events");
+          if (!events.indexNames.contains("address"))
+            events.createIndex("address", "address");
+        }
 
         if (callbacks?.upgrade)
           callbacks.upgrade(db, oldVersion, newVersion, transaction, event);

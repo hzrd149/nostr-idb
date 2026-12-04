@@ -71,7 +71,7 @@ describe("console diagnostics", () => {
       configureDiagnostics({ timing: true });
       await new WriteQueue(db).flush();
       expect(time).not.toHaveBeenCalled();
-      await expect(addEvents(db, [])).resolves.toBeUndefined();
+      await expect(addEvents(db, [])).resolves.toEqual([]);
       await expect(queryForTime(db, undefined, undefined)).rejects.toThrow(
         "Missing since or until",
       );

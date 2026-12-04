@@ -1,5 +1,12 @@
 import type { StoredEvent } from "../lib/nostr.js";
-import { addEvents, updateUsed, getEventUID } from "../database/index.js";
+import {
+  addEvents,
+  updateUsed,
+  getEventUID,
+  isAddressKind,
+  type HistoryOptions,
+  type WrittenEvent,
+} from "../database/index.js";
 import { NostrIDBDatabase } from "../database/schema.js";
 import { logger, startTimer } from "../debug.js";
 import type { Filter } from "../lib/nostr.js";
@@ -31,8 +38,33 @@ export class WriteQueue<TEvent extends StoredEvent = StoredEvent> {
     return result;
   }
 
-  /** Return a pending event by its storage UID. */
+  /** Options for retaining older versions of replaceable events */
+  history: HistoryOptions;
+
+  /**
+   * Key identifying a queued entry. With history every version of an address
+   * is queued separately, so address kinds are keyed by event ID.
+   */
+  private queueKey(event: TEvent): string {
+    return this.history.keepHistory && isAddressKind(event.kind)
+      ? event.id
+      : getEventUID(event);
+  }
+
+  /** Return the newest pending event for a storage UID. */
   getPending(uid: string): TEvent | undefined {
+    if (this.history.keepHistory) {
+      let newest: TEvent | undefined;
+      for (let i = this.eventQueueHead; i < this.eventQueue.length; i++) {
+        const event = this.eventQueue[i];
+        if (
+          getEventUID(event) === uid &&
+          (!newest || event.created_at > newest.created_at)
+        )
+          newest = event;
+      }
+      return newest;
+    }
     if (!this.queuedIds.has(uid)) return undefined;
     for (let i = this.eventQueueHead; i < this.eventQueue.length; i++) {
       const event = this.eventQueue[i];
@@ -61,19 +93,24 @@ export class WriteQueue<TEvent extends StoredEvent = StoredEvent> {
     }
   }
 
+  /** Called with the rows of each chunk after it is committed to the database */
+  onWritten: ((rows: WrittenEvent<TEvent>[]) => void) | null = null;
+
   /** Called for each chunk of events before they are written to the database */
   processEvents: ((events: TEvent[]) => Promise<TEvent[] | void>) | null = null;
 
-  constructor(db: NostrIDBDatabase) {
+  constructor(db: NostrIDBDatabase, history: HistoryOptions = {}) {
     this.db = db;
+    this.history = history;
   }
 
   addEvent(event: TEvent, metadata?: unknown) {
-    const uid = getEventUID(event);
+    const key = this.queueKey(event);
     const snapshot = structuredClone(metadata);
-    if (this.queuedIds.has(uid)) {
+    if (this.queuedIds.has(key)) {
       const index = this.eventQueue.findIndex(
-        (queued, i) => i >= this.eventQueueHead && getEventUID(queued) === uid,
+        (queued, i) =>
+          i >= this.eventQueueHead && this.queueKey(queued) === key,
       );
       if (index < 0) return;
       const previous = this.eventQueue[index];
@@ -87,20 +124,19 @@ export class WriteQueue<TEvent extends StoredEvent = StoredEvent> {
     }
     if (arguments.length > 1) this.metadata.set(event.id, snapshot);
     this.eventQueue.push(event);
-    this.queuedIds.add(uid);
+    this.queuedIds.add(key);
     this.touch(event);
   }
   addEvents(events: TEvent[]) {
     const start = this.eventQueue.length;
     for (const event of events) {
-      const uid = getEventUID(event);
-      if (this.queuedIds.has(uid)) continue;
+      if (this.queuedIds.has(this.queueKey(event))) continue;
       this.eventQueue.push(event);
-      this.lastUsedQueue.add(uid);
+      this.lastUsedQueue.add(getEventUID(event));
     }
     // Publish IDs after filtering to preserve duplicates within a single call.
     for (let i = start; i < this.eventQueue.length; i++) {
-      this.queuedIds.add(getEventUID(this.eventQueue[i]));
+      this.queuedIds.add(this.queueKey(this.eventQueue[i]));
     }
   }
 
@@ -153,7 +189,7 @@ export class WriteQueue<TEvent extends StoredEvent = StoredEvent> {
             metadata.set(event.id, this.metadata.get(event.id));
             this.metadata.delete(event.id);
           }
-          this.queuedIds.delete(getEventUID(event));
+          this.queuedIds.delete(this.queueKey(event));
         }
         // Each compaction copies at most as many entries as were consumed.
         // Reset before awaiting the hook so newly queued events stay pending.
@@ -177,7 +213,13 @@ export class WriteQueue<TEvent extends StoredEvent = StoredEvent> {
           }
         }
 
-        await addEvents(this.db, events, metadata);
+        const written = await addEvents(
+          this.db,
+          events,
+          metadata,
+          this.history,
+        );
+        this.onWritten?.(written);
         log(`Wrote ${events.length} to database`);
         const remaining = this.eventQueue.length - this.eventQueueHead;
         if (remaining > 0) log(`${remaining} left`);

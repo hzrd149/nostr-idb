@@ -11,6 +11,7 @@ describe("exports", () => {
         "NOSTR_IDB_NAME",
         "NOSTR_IDB_VERSION",
         "NostrIDB",
+        "StorageKeySymbol",
         "WriteQueue",
         "addEvents",
         "clearDB",
@@ -36,8 +37,10 @@ describe("exports", () => {
         "getIdsForFilter",
         "getIdsForFilters",
         "getReplaceableEvents",
+        "getStorageKey",
         "getSyncPairsForFilter",
         "getSyncPairsForFilters",
+        "isAddressKind",
         "iterateEventPages",
         "iterateEvents",
         "openDB",
@@ -48,6 +51,7 @@ describe("exports", () => {
         "queryForTagAnd",
         "queryForTime",
         "setEventMetadata",
+        "setStorageKey",
         "updateUsed",
       ]
     `);

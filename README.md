@@ -71,14 +71,14 @@ instrumentation itself adds overhead.
 | `setMetadata(eventId, metadata)`               | Replace metadata for an exact stored or pending event ID.          |
 | `clearMetadata(eventId)`                       | Remove metadata for an exact stored or pending event ID.           |
 | `event(id)`                                    | Look up an event by ID.                                            |
-| `replaceable(kind, author, identifier?)`       | Get the latest replaceable event.                                  |
+| `replaceable(kind, author, identifier?)`       | Get the latest replaceable event, even when history is kept.       |
 | `query(filters)`                               | Return matching events as an array.                                |
 | `syncPairs(filters)`                           | Read matching NIP-77 event IDs and timestamps without event bodies. |
 | `count(filters)`                               | Count matching events.                                             |
 | `subscribe(filters, { signal }?)`              | Async generator of stored and newly added events.                  |
 | `supports()`                                   | Return supported optional feature names.                           |
 | `deleteEvent(id)`                              | Delete an event by ID or UID.                                      |
-| `deleteReplaceable(pubkey, kind, identifier?)` | Delete a replaceable event.                                        |
+| `deleteReplaceable(pubkey, kind, identifier?)` | Delete a replaceable event and any kept history.                   |
 | `deleteByFilters(filters)`                     | Delete matching events.                                            |
 | `deleteAllEvents()`                            | Remove all events.                                                 |
 | `start()` / `stop()`                           | Start or stop background writes and pruning; starts automatically. |
@@ -99,6 +99,31 @@ Time filters such as `{ until: timestamp, limit: 100 }` also match all kinds.
 `until` is inclusive: timestamp-only pagination can repeat events, or skip events
 sharing the boundary timestamp if you subtract one second. Use cursor pagination
 for reliable continuation through timestamp ties.
+
+### Replaceable event history
+
+By default a newer replaceable or addressable event replaces the stored one and
+older versions are discarded. Pass `keepHistory: true` to keep every version:
+
+```ts
+const db = new NostrIDB(undefined, { keepHistory: true, maxVersions: 50 });
+
+// Every stored version of a profile, newest first
+const versions = await db.query({ kinds: [0], authors: [pubkey] });
+// Every version of an article
+await db.query({ kinds: [30023], authors: [pubkey], "#d": ["my-article"] });
+// Still only the latest version
+await db.replaceable(0, pubkey);
+```
+
+The latest version stays under its `kind:pubkey:d` key and older versions are
+stored under their event ID. Filter queries, counts, `syncPairs`, pagination
+and subscriptions then return **every version**, so callers that want only the
+newest version per address must deduplicate themselves. `event(id)` finds any
+version. `maxVersions` caps the older versions kept per address (default
+unlimited). Deleting or pruning an address removes its history, and archived
+versions count toward `maxEvents`. The low-level `addEvents(db, events,
+metadata, { keepHistory, maxVersions })` accepts the same options.
 
 ### NIP-77 sync inventories
 

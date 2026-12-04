@@ -191,4 +191,19 @@ describe("query and pruning regressions", () => {
     expectEvents(await cache.query({ ids: [event.id] }), [event]);
     expect(cache.eventMap.size).toBe(0);
   });
+
+  it("finds events flushed after a query cached indexes without them", async () => {
+    cache = new NostrIDB(db, { writeInterval: 300, pruneInterval: 100000 });
+    await new Promise((r) => setTimeout(r, 50));
+    const events = [1, 2].map((created_at) =>
+      createTestEvent({ kind: 1, created_at }),
+    );
+    for (const event of events) await cache.add(event);
+    const filter = { kinds: [1], authors: [events[0].pubkey] };
+    // Pending events come from the queue; the cached indexes do not hold them
+    expect(await cache.query(filter)).toHaveLength(2);
+    await new Promise((r) => setTimeout(r, 700));
+    expect(await db.count("events")).toBe(2);
+    expect(await cache.query(filter)).toHaveLength(2);
+  });
 });

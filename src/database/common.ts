@@ -35,3 +35,29 @@ export function getEventUID(event: StoredEvent): string {
   Reflect.set(event, EventUIDSymbol, uid);
   return uid;
 }
+
+/** Caching symbol for the primary key an event is stored under */
+export const StorageKeySymbol = Symbol.for("event-storage-key");
+
+/** Whether the event is a replaceable or addressable kind */
+export function isAddressKind(kind: number): boolean {
+  return isReplaceableKind(kind) || isAddressableKind(kind);
+}
+
+/** Records the primary key an event is stored under when it differs from its UID */
+export function setStorageKey(event: StoredEvent, key: string) {
+  if (key === getEventUID(event))
+    Reflect.deleteProperty(event, StorageKeySymbol);
+  else Reflect.set(event, StorageKeySymbol, key);
+}
+
+/**
+ * Returns the primary key an event is stored under. Archived versions of
+ * replaceable events are keyed by their ID; everything else by its UID.
+ */
+export function getStorageKey(event: StoredEvent): string {
+  return (
+    (Reflect.get(event, StorageKeySymbol) as string | undefined) ??
+    getEventUID(event)
+  );
+}

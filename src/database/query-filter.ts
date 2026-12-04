@@ -5,7 +5,7 @@ import type { Schema } from "./schema.js";
 import { IndexCache } from "../cache/index-cache.js";
 import { selectEventsForFilters } from "../utils.js";
 import { matchFilter } from "../lib/nostr.js";
-import { getEventUID, INDEXABLE_TAGS } from "./common.js";
+import { INDEXABLE_TAGS } from "./common.js";
 import type { NostrIDBDatabase } from "./schema.js";
 import type { Filter } from "../lib/nostr.js";
 import { startTimer } from "../debug.js";
@@ -265,12 +265,18 @@ export async function getIdsForFilter(
   if (filter.search) return new Set();
 
   if (filter.ids) {
+    // Return primary keys: archived replaceable versions are stored under
+    // their event ID rather than their address UID.
+    const index = db.transaction("events", "readonly").store.index("id");
     const rows = await Promise.all(
-      filter.ids.map((id) => db.getFromIndex("events", "id", id)),
+      filter.ids.map(async (id) => {
+        const cursor = await index.openCursor(id);
+        return cursor && { key: cursor.primaryKey, row: cursor.value };
+      }),
     );
     return new Set(
-      rows.flatMap((row) =>
-        row && matchFilter(filter, row.event) ? [getEventUID(row.event)] : [],
+      rows.flatMap((entry) =>
+        entry && matchFilter(filter, entry.row.event) ? [entry.key] : [],
       ),
     );
   }
