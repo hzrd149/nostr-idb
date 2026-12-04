@@ -283,9 +283,6 @@ function EventDetail({
     };
   }, [store, address, event]);
 
-  /** an older version kept by keepHistory, rather than the address's latest */
-  const olderVersion = !!versions && !versions.latest;
-
   const q = (filter: object) => openQuery([{ ...filter, limit: 200 }]);
 
   return (
@@ -481,32 +478,18 @@ function EventDetail({
         )}
         <ConfirmButton
           onConfirm={async () => {
-            if (olderVersion) {
-              // deleteEvent(uid) would delete the whole address, so delete
-              // just this version by its id
-              await track(
-                "delete",
-                `deleteByFilters({ ids: [${shortHex(event.id, 12)}] })`,
-                () => manager.store.deleteByFilters({ ids: [event.id] }),
-                (n) => (n ? "deleted" : "not found"),
-              );
-              onDeleted(event.id);
-              return;
-            }
+            // An event id deletes exactly this event. Deleting the latest
+            // version of an address that kept history promotes the next one.
             await track(
               "delete",
-              `deleteEvent(${shortHex(uid, 12)})`,
-              () => manager.store.deleteEvent(uid),
+              `deleteEvent(${shortHex(event.id, 12)})`,
+              () => manager.store.deleteEvent(event.id),
               (ok) => (ok ? "deleted" : "not found"),
             );
-            onDeleted(uid);
+            onDeleted(event.id);
           }}
         >
-          {olderVersion
-            ? "delete version"
-            : versions && versions.count > 1
-              ? `delete all ${versions.count} versions`
-              : "delete"}
+          {versions && versions.count > 1 ? "delete this version" : "delete"}
         </ConfirmButton>
       </div>
     </aside>

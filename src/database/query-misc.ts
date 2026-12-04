@@ -1,6 +1,7 @@
 import type { StoredEvent } from "../lib/nostr.js";
 import type { EventReader } from "./metadata.js";
 import { NostrIDBDatabase } from "./schema.js";
+import { isNewerVersion } from "./common.js";
 
 /** Returns the events from the given address pointers */
 export async function getReplaceableEvents<
@@ -22,7 +23,7 @@ export async function getReplaceableEvents<
 
     if (row) {
       const existing = events[key];
-      if (!existing || row.event.created_at > existing.created_at)
+      if (!existing || isNewerVersion(row.event, existing))
         events[key] = readEvent(row);
     }
   });

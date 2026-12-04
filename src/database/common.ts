@@ -61,3 +61,24 @@ export function getStorageKey(event: StoredEvent): string {
     getEventUID(event)
   );
 }
+
+/**
+ * Orders versions of an address newest first: the later `created_at` wins,
+ * and on equal timestamps the lowest event ID wins (NIP-01).
+ */
+export function compareVersions(
+  a: Pick<StoredEvent, "created_at" | "id">,
+  b: Pick<StoredEvent, "created_at" | "id">,
+): number {
+  return (
+    b.created_at - a.created_at || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0)
+  );
+}
+
+/** Whether `a` replaces `b` as the latest version of an address */
+export function isNewerVersion(
+  a: Pick<StoredEvent, "created_at" | "id">,
+  b: Pick<StoredEvent, "created_at" | "id">,
+): boolean {
+  return compareVersions(a, b) < 0;
+}

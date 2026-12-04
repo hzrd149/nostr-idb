@@ -16,7 +16,12 @@ import {
   Trash2,
   X,
 } from "lucide-react";
-import type { Filter, StoredEvent } from "../../src/index.ts";
+import {
+  compareVersions,
+  isNewerVersion,
+  type Filter,
+  type StoredEvent,
+} from "../../src/index.ts";
 import { KindBadge, Pubkey } from "../components/ResultsView.tsx";
 import { ConfirmButton, Section, Segmented, Stat } from "../components/ui.tsx";
 import {
@@ -107,11 +112,8 @@ async function loadVersions(uid: string): Promise<Version[]> {
       address: latest.address,
       metadata: latest.metadata !== undefined,
     });
-  return versions.sort(
-    (a, b) =>
-      b.event.created_at - a.event.created_at ||
-      Number(b.latest) - Number(a.latest),
-  );
+  // newest first, with NIP-01's lowest-id tie-break
+  return versions.sort((a, b) => compareVersions(a.event, b.event));
 }
 
 const sameIds = (a: Set<string>, b: Set<string>) =>
@@ -133,7 +135,7 @@ async function verify(
   const pending = manager.nostr.writeQueue?.matchPending([filter]) ?? [];
   const expected = new Set([...stored, ...pending.map((e) => e.id)]);
   const newest = [...versions.map((v) => v.event), ...pending].sort(
-    (x, y) => y.created_at - x.created_at,
+    compareVersions,
   )[0];
   const archived = versions.filter((v) => !v.latest);
   const latestRow = versions.find((v) => v.latest);
@@ -157,7 +159,7 @@ async function verify(
       label: "latest row is stored under the address UID",
       ok:
         !!latestRow &&
-        archived.every((v) => v.event.created_at <= latestRow.event.created_at),
+        archived.every((v) => !isNewerVersion(v.event, latestRow.event)),
       detail: latestRow
         ? `newest stored version is ${latestRow === versions[0] ? "" : "not "}the row at the UID`
         : "no row at the UID: only archived versions remain",
@@ -590,9 +592,9 @@ function AddressView({
     try {
       await track(
         "delete",
-        `deleteByFilters({ ids: [${shortHex(v.event.id, 12)}] })`,
-        () => manager.store.deleteByFilters({ ids: [v.event.id] }),
-        (n) => (n ? "deleted" : "not found"),
+        `deleteEvent(${shortHex(v.event.id, 12)})`,
+        () => manager.store.deleteEvent(v.event.id),
+        (ok) => (ok ? "deleted" : "not found"),
       );
       setSelectedId(null);
       const left = await reload();
@@ -767,18 +769,16 @@ function AddressView({
               >
                 open in Query
               </button>
-              {!selected.latest && (
-                <ConfirmButton onConfirm={() => deleteVersion(selected)}>
-                  <Trash2 size={16} /> delete this version
-                </ConfirmButton>
-              )}
+              <ConfirmButton onConfirm={() => deleteVersion(selected)}>
+                <Trash2 size={16} /> delete this version
+              </ConfirmButton>
             </span>
           }
         >
-          {selected.latest && (
+          {selected.latest && versions!.length > 1 && (
             <p className="muted">
-              The latest version cannot be deleted on its own: deleting the
-              address UID also deletes its history.
+              Deleting the latest version makes the next newest version the
+              latest.
             </p>
           )}
           {diff === null ? (

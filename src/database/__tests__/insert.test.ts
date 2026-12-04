@@ -220,13 +220,18 @@ describe("addEvents", () => {
       const event1 = createEvent(0, 1000, [], "first");
       const event2 = createEvent(0, 1000, [], "second");
 
+      // NIP-01: on equal timestamps the lowest id is retained, whichever
+      // version arrives first
+      const lowest = event1.id < event2.id ? event1 : event2;
+      const uid = `0:${pubkey}:`;
       await addEvents(db, [event1]);
       await addEvents(db, [event2]);
+      expect((await db.get("events", uid))?.event.id).toBe(lowest.id);
 
-      const uid = `0:${pubkey}:`;
-      const stored = await db.get("events", uid);
-      // Replacement requires a strictly newer timestamp.
-      expect(stored?.event.id).toBe(event1.id);
+      await db.clear("events");
+      await addEvents(db, [event2]);
+      await addEvents(db, [event1]);
+      expect((await db.get("events", uid))?.event.id).toBe(lowest.id);
     });
 
     it("should store replaceable event kind 3 (contacts)", async () => {

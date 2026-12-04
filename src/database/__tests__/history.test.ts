@@ -2,7 +2,12 @@ import { describe, it, expect, beforeEach, afterEach } from "vitest";
 import { openDB, NOSTR_IDB_VERSION } from "../database.js";
 import { addEvents, updateUsed } from "../insert.js";
 import { getEventUID } from "../common.js";
-import { deleteEvent, deleteReplaceable } from "../delete.js";
+import {
+  deleteByFilter,
+  deleteEvent,
+  deleteEventsByIds,
+  deleteReplaceable,
+} from "../delete.js";
 import { pruneLastUsed } from "../prune.js";
 import { countEventsForFilters, getEventsForFilters } from "../query-filter.js";
 import { getSyncPairsForFilters } from "../query-sync.js";
@@ -14,7 +19,12 @@ import { createTestEvent, getTestPublicKey } from "../../__tests__/helpers.js";
 
 const history = { keepHistory: true };
 const profile = (created_at: number) =>
-  createTestEvent({ kind: 0, created_at, content: `v${created_at}` });
+  createTestEvent({
+    kind: 0,
+    created_at,
+    // unique content: identical fields would hash to the same event id
+    content: `v${created_at} ${Math.random()}`,
+  });
 const article = (created_at: number, d = "a") =>
   createTestEvent({ kind: 30023, created_at, tags: [["d", d]] });
 
@@ -150,6 +160,125 @@ describe("replaceable history", () => {
     const removed = await pruneLastUsed(db, 1);
     expect(removed.sort()).toEqual([getEventUID(v2), v1.id].sort());
     expect(await keys()).toEqual([note.id]);
+  });
+});
+
+/** Two profile versions with the same timestamp, ordered by ascending id */
+function tiedProfiles(created_at = 1000) {
+  return [profile(created_at), profile(created_at)].sort((a, b) =>
+    a.id < b.id ? -1 : 1,
+  );
+}
+
+describe.each([
+  ["without history", {}],
+  ["with history", { keepHistory: true }],
+])("equal timestamps %s", (_, options) => {
+  let db: NostrIDBDatabase;
+  beforeEach(async () => {
+    db = await openDB("test-history-tie-" + Date.now() + Math.random());
+  });
+  afterEach(() => db.close());
+
+  const latestId = async (uid: string) =>
+    (await db.get("events", uid))?.event.id;
+
+  it("keeps the lowest id as latest when the higher id arrives first", async () => {
+    const [low, high] = tiedProfiles();
+    await addEvents(db, [high], undefined, options);
+    await addEvents(db, [low], undefined, options);
+    expect(await latestId(getEventUID(low))).toBe(low.id);
+  });
+
+  it("keeps the lowest id as latest when the lower id arrives first", async () => {
+    const [low, high] = tiedProfiles();
+    await addEvents(db, [low], undefined, options);
+    await addEvents(db, [high], undefined, options);
+    expect(await latestId(getEventUID(low))).toBe(low.id);
+  });
+
+  it("keeps the lowest id as latest within one batch", async () => {
+    const [low, high] = tiedProfiles();
+    await addEvents(db, [high, low], undefined, options);
+    expect(await latestId(getEventUID(low))).toBe(low.id);
+  });
+});
+
+describe("exact event deletion", () => {
+  let db: NostrIDBDatabase;
+  const pubkey = getTestPublicKey();
+  beforeEach(async () => {
+    db = await openDB("test-history-delete-" + Date.now() + Math.random());
+  });
+  afterEach(() => db.close());
+
+  const keys = async () => (await db.getAllKeys("events")).sort();
+
+  it("deletes the latest version by its event id without history", async () => {
+    const v1 = profile(1000);
+    await addEvents(db, [v1]);
+    expect(await deleteEvent(db, v1.id)).toBe(true);
+    expect(await db.count("events")).toBe(0);
+    expect(await deleteEvent(db, v1.id)).toBe(false);
+  });
+
+  it("deletes only the latest version and promotes the newest older one", async () => {
+    const [v1, v2, v3] = [profile(1000), profile(2000), profile(3000)];
+    await addEvents(db, [v1, v2, v3], undefined, history);
+    const cache = new IndexCache();
+    cache.setPubkeyIndex(pubkey, await keys());
+
+    expect(await deleteEvent(db, v3.id, cache)).toBe(true);
+    const uid = getEventUID(v3);
+    expect(await keys()).toEqual([uid, v1.id].sort());
+    const latest = await db.get("events", uid);
+    expect(latest?.event.id).toBe(v2.id);
+    expect(latest?.address).toBeUndefined();
+    const [replaceable] = await getReplaceableEvents(db, [{ kind: 0, pubkey }]);
+    expect(replaceable.id).toBe(v2.id);
+    // the cached index follows the promoted version to the address key
+    expect([...cache.getPubkeyIndex(pubkey)!].sort()).toEqual(
+      [uid, v1.id].sort(),
+    );
+  });
+
+  it("promotes the lowest id among equal-timestamp older versions", async () => {
+    const [low, high] = tiedProfiles(1000);
+    const v2 = profile(2000);
+    await addEvents(db, [high, low, v2], undefined, history);
+    await deleteEvent(db, v2.id);
+    expect((await db.get("events", getEventUID(v2)))?.event.id).toBe(low.id);
+  });
+
+  it("deletes an older version without touching the latest", async () => {
+    const [v1, v2] = [profile(1000), profile(2000)];
+    await addEvents(db, [v1, v2], undefined, history);
+    expect(await deleteEvent(db, v1.id)).toBe(true);
+    expect(await keys()).toEqual([getEventUID(v2)]);
+    expect((await db.get("events", getEventUID(v2)))?.event.id).toBe(v2.id);
+  });
+
+  it("still deletes a whole address by its UID", async () => {
+    const [v1, v2] = [profile(1000), profile(2000)];
+    await addEvents(db, [v1, v2], undefined, history);
+    expect(await deleteEvent(db, getEventUID(v2))).toBe(true);
+    expect(await db.count("events")).toBe(0);
+  });
+
+  it("deleteByFilters by id removes exactly the latest version", async () => {
+    const [v1, v2] = [profile(1000), profile(2000)];
+    await addEvents(db, [v1, v2], undefined, history);
+    expect(await deleteByFilter(db, { ids: [v2.id] })).toBe(1);
+    expect(await keys()).toEqual([getEventUID(v1)]);
+    expect((await db.get("events", getEventUID(v1)))?.event.id).toBe(v1.id);
+  });
+
+  it("deleteEventsByIds accepts event ids of latest versions", async () => {
+    const [v1, v2] = [profile(1000), profile(2000)];
+    const note = createTestEvent({ kind: 1 });
+    await addEvents(db, [v1, v2, note], undefined, history);
+    expect(await deleteEventsByIds(db, [v2.id, note.id, "missing"])).toBe(2);
+    expect(await keys()).toEqual([getEventUID(v1)]);
   });
 });
 

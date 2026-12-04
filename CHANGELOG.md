@@ -4,20 +4,27 @@
 
 ### Examples
 
-- Add `keepHistory` and `maxVersions` to the database options (a history icon marks databases that keep versions). Event details show whether an event is the latest or an older version, how many versions are stored, and a `versions` query; deleting an older version removes only that version.
-- Add a History view, shown while the active database keeps history. It lists every address with stored older versions, checks that the raw IndexedDB rows match what `replaceable()`, `query()`, `count()`, `syncPairs()` and `event(id)` return, shows what changed between versions, and can add newer or late-arriving older versions or delete a version or an address. Event details link to it.
-- Move the Stress tab to the end of the navigation, with History after Query when shown; Alt+number shortcuts follow each tab's position.
+- Add `keepHistory` and `maxVersions` to the database options; a history icon marks databases that keep versions. Event details show whether an event is the latest or an older version and how many versions are stored, with a `versions` query. Deleting from event details removes exactly that event.
+- Add a History view, shown while the active database keeps history. It lists every address with stored older versions and checks that the raw IndexedDB rows match what `replaceable()`, `query()`, `count()`, `syncPairs()` and `event(id)` return. It shows what changed between versions, and can add newer or late-arriving older versions, or delete a version or a whole address. Event details link to it.
+- Move the Stress tab to the end of the navigation, with History after Query when shown. Alt+number shortcuts follow each tab's position.
 
 ### Features
 
-- Add an opt-in `keepHistory` option (with `maxVersions`) to `NostrIDB`, `WriteQueue` and `addEvents` that keeps every version of replaceable and addressable events. Older versions are stored under their event ID and returned by filter queries, counts, sync pairs, pagination and subscriptions; `replaceable()` still returns the latest. Deleting or pruning an address removes its history.
-- `addEvents` resolves with the rows it wrote and their storage keys.
-- Database version 4 adds a sparse `address` index over archived versions.
+- Add an opt-in `keepHistory` option to `NostrIDB`, `WriteQueue` and `addEvents` that keeps every version of replaceable and addressable events. The latest version stays under its `kind:pubkey:d` key and older versions are stored under their event ID. Filter queries, counts, sync pairs, pagination and subscriptions return every version, so callers deduplicate; `replaceable()` still returns the latest and `event(id)` finds any version.
+- Cap the older versions kept per address with `maxVersions` (unlimited by default). Deleting or pruning an address removes its history, and older versions count toward `maxEvents`.
+- `addEvents` resolves with the rows it wrote and the keys they were stored under.
 
 ### Bug Fixes
 
-- Events flushed after a query cached the author, kind or tag indexes while they were still pending are no longer missing from later cached queries.
-- Exact-ID filters resolve to the row's storage key.
+- `deleteEvent(id)` and `deleteEventsByIds` now delete the latest version of a replaceable event by its event ID. Before, only its `kind:pubkey:d` key matched, and an event ID returned `false`. With `keepHistory`, the newest older version becomes the latest. A `kind:pubkey:d` key still deletes the whole address, and `deleteByFilters({ ids })` removes exactly the listed events.
+- Keep the lowest event ID as the latest version when replaceable events have equal timestamps, as NIP-01 specifies, instead of whichever arrived first. This applies to `addEvents`, `NostrIDB.add()` and the write queue. Addresses stored before this fix keep their current latest version until another version of them is written.
+- Fix events missing from `NostrIDB` queries and subscriptions after they were written. A query that ran while events were still queued cached its author, kind and tag indexes without them, and later queries used those stale indexes.
+
+### API Notes
+
+- The database upgrades to version 4, which adds a sparse `address` index over older versions. Existing data is kept, but earlier nostr-idb versions cannot open a version 4 database (IndexedDB throws `VersionError`), so downgrading requires deleting it.
+- New exports: `getStorageKey`, `setStorageKey`, `StorageKeySymbol`, `isAddressKind`, `compareVersions` (newest first, lowest ID on ties) and `isNewerVersion`, plus the `HistoryOptions` and `WrittenEvent` types.
+- `WriteQueue` accepts `HistoryOptions` as a second constructor argument and calls an optional `onWritten(rows)` hook after each committed batch. `IndexCache.addEventToIndexes` and `removeEvent` accept an optional storage key. `getSyncPairsForFilters` takes a `keepHistory` flag. `pruneLastUsed` also returns the keys of older versions it removed.
 
 ## 6.1.0
 

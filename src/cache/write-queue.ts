@@ -4,6 +4,7 @@ import {
   updateUsed,
   getEventUID,
   isAddressKind,
+  isNewerVersion,
   type HistoryOptions,
   type WrittenEvent,
 } from "../database/index.js";
@@ -59,7 +60,7 @@ export class WriteQueue<TEvent extends StoredEvent = StoredEvent> {
         const event = this.eventQueue[i];
         if (
           getEventUID(event) === uid &&
-          (!newest || event.created_at > newest.created_at)
+          (!newest || isNewerVersion(event, newest))
         )
           newest = event;
       }
@@ -114,8 +115,7 @@ export class WriteQueue<TEvent extends StoredEvent = StoredEvent> {
       );
       if (index < 0) return;
       const previous = this.eventQueue[index];
-      if (previous.id !== event.id && event.created_at <= previous.created_at)
-        return;
+      if (previous.id !== event.id && !isNewerVersion(event, previous)) return;
       this.eventQueue[index] = event;
       if (previous.id !== event.id) this.metadata.delete(previous.id);
       if (arguments.length > 1) this.metadata.set(event.id, snapshot);

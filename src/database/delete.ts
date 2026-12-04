@@ -1,15 +1,75 @@
 import type { StoredEvent } from "../lib/nostr.js";
 import { isAddressableKind, isReplaceableKind } from "../lib/nostr.js";
-import { getEventUID, isAddressKind } from "./common.js";
+import type { IDBPObjectStore } from "idb";
+import { compareVersions, getEventUID, isAddressKind } from "./common.js";
 import type { Filter } from "../lib/nostr.js";
 import { IndexCache } from "../cache/index-cache.js";
 import { getIdsForFilter, getIdsForFilters } from "./query-filter.js";
-import type { NostrIDBDatabase } from "./schema.js";
+import type { NostrIDBDatabase, Schema } from "./schema.js";
 import { startTimer } from "../debug.js";
 
+type Row = Schema["events"]["value"];
+type EventStore = IDBPObjectStore<Schema, ["events"], "events", "readwrite">;
+type StoredRow = { key: string; row: Row };
+
+/** Finds a row by primary key, falling back to an event ID lookup */
+async function findRow(
+  store: EventStore,
+  eventId: string,
+): Promise<StoredRow | undefined> {
+  const row = await store.get(eventId);
+  if (row) return { key: eventId, row };
+  // The latest version of an address is stored under its UID, not its ID
+  if (eventId.includes(":")) return;
+  const key = await store.index("id").getKey(eventId);
+  const found = key === undefined ? undefined : await store.get(key);
+  return found && { key: key!, row: found };
+}
+
 /**
- * Delete a single event by its ID or UID. Deleting the latest version of a
- * replaceable event by its UID also deletes its archived versions.
+ * Deletes exactly the given rows. When a deleted row was the latest version
+ * of an address, its newest remaining archived version becomes the latest.
+ */
+async function deleteRows(
+  store: EventStore,
+  rows: StoredRow[],
+  indexCache?: IndexCache,
+) {
+  for (const { key } of rows) await store.delete(key);
+  const promoted: { from: string; to: string; event: StoredEvent }[] = [];
+  for (const { key, row } of rows) {
+    if (
+      row.address !== undefined ||
+      !isAddressKind(row.event.kind) ||
+      key !== getEventUID(row.event)
+    )
+      continue;
+    const archived = await store.index("address").getAll(key);
+    if (!archived.length) continue;
+    const { address: _, ...next } = archived.sort((a, b) =>
+      compareVersions(a.event, b.event),
+    )[0];
+    // Free the event ID in the unique index before re-adding it under the UID
+    await store.delete(next.event.id);
+    await store.put(next, key);
+    promoted.push({ from: next.event.id, to: key, event: next.event });
+  }
+  if (indexCache) {
+    for (const { key, row } of rows) indexCache.removeEvent(row.event, key);
+    for (const { from, to, event } of promoted) {
+      indexCache.removeEvent(event, from);
+      indexCache.addEventToIndexes(event, to);
+    }
+  }
+}
+
+/**
+ * Delete a single event by its event ID or UID.
+ *
+ * An event ID deletes exactly that event; if it was the latest version of an
+ * address that kept history, the newest older version becomes the latest.
+ * A replaceable event's UID (`kind:pubkey:d`) deletes the whole address,
+ * including its older versions.
  * @param db - The database instance
  * @param eventId - The event ID or UID to delete
  * @param indexCache - Optional index cache to update
@@ -25,33 +85,26 @@ export async function deleteEvent(
     const transaction = db.transaction("events", "readwrite");
     const objectStore = transaction.objectStore("events");
 
-    // First check if the event exists
-    const existingEvent = await objectStore.get(eventId);
-    if (!existingEvent) {
+    const found = await findRow(objectStore, eventId);
+    if (!found) {
       await transaction.commit();
       await transaction.done;
       return false;
     }
 
-    // Delete the event and, for an address, its archived versions
-    const removed = [{ key: eventId, event: existingEvent.event }];
-    if (
-      existingEvent.address === undefined &&
-      isAddressKind(existingEvent.event.kind) &&
-      eventId === getEventUID(existingEvent.event)
-    ) {
-      for (const row of await objectStore.index("address").getAll(eventId))
-        removed.push({ key: row.event.id, event: row.event });
+    // An address UID deletes the address with its archived versions
+    const rows = [found];
+    if (eventId.includes(":") && found.row.address === undefined) {
+      const index = objectStore.index("address");
+      const [keys, archived] = await Promise.all([
+        index.getAllKeys(eventId),
+        index.getAll(eventId),
+      ]);
+      archived.forEach((row, i) => rows.push({ key: keys[i], row }));
     }
-    await Promise.all(removed.map(({ key }) => objectStore.delete(key)));
+    await deleteRows(objectStore, rows, indexCache);
     await transaction.commit();
     await transaction.done;
-
-    // Update index cache if provided
-    if (indexCache) {
-      for (const { key, event } of removed) indexCache.removeEvent(event, key);
-    }
-
     return true;
   } finally {
     end();
@@ -177,9 +230,11 @@ export async function deleteByFilters(
 }
 
 /**
- * Delete events by their IDs
+ * Delete events by their event IDs or storage keys. Each deletes exactly one
+ * event; deleting the latest version of an address that kept history makes
+ * its newest older version the latest.
  * @param db - The database instance
- * @param eventIds - Array of event IDs to delete
+ * @param eventIds - Array of event IDs or storage keys to delete
  * @param indexCache - Optional index cache to update
  * @returns Promise<number> - Number of events deleted
  */
@@ -195,30 +250,16 @@ export async function deleteEventsByIds(
     const transaction = db.transaction("events", "readwrite");
     const objectStore = transaction.objectStore("events");
 
-    let deletedCount = 0;
-    const eventsToDelete: { event: StoredEvent; key: string }[] = [];
-
-    // Collect events to delete and their data for cache update
+    const rows = new Map<string, StoredRow>();
     for (const eventId of eventIds) {
-      const eventData = await objectStore.get(eventId);
-      if (eventData) {
-        eventsToDelete.push({ event: eventData.event, key: eventId });
-        await objectStore.delete(eventId);
-        deletedCount++;
-      }
+      const found = await findRow(objectStore, eventId);
+      if (found) rows.set(found.key, found);
     }
+    await deleteRows(objectStore, [...rows.values()], indexCache);
 
     await transaction.commit();
     await transaction.done;
-
-    // Update index cache if provided
-    if (indexCache && eventsToDelete.length > 0) {
-      for (const { event, key } of eventsToDelete) {
-        indexCache.removeEvent(event, key);
-      }
-    }
-
-    return deletedCount;
+    return rows.size;
   } finally {
     end();
   }

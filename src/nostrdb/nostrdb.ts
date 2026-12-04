@@ -10,9 +10,11 @@ import type { Filter } from "../lib/nostr.js";
 import { IndexCache } from "../cache/index-cache.js";
 import { WriteQueue } from "../cache/write-queue.js";
 import {
+  compareVersions,
   getEventUID,
   getStorageKey,
   isAddressKind,
+  isNewerVersion,
   setStorageKey,
 } from "../database/common.js";
 import { getSyncPairsForFilters } from "../database/query-sync.js";
@@ -280,7 +282,7 @@ export class NostrIDB<
           (current) =>
             current &&
             current.id !== event.id &&
-            current.created_at >= event.created_at,
+            !isNewerVersion(event, current),
         );
         if (superseded) {
           if (!this.options.keepHistory) return true;
@@ -290,7 +292,7 @@ export class NostrIDB<
           // The current latest version is archived under its event ID
           const displaced = [pending, row?.event]
             .filter((current) => current && current.id !== event.id)
-            .sort((a, b) => b!.created_at - a!.created_at)[0];
+            .sort((a, b) => compareVersions(a!, b!))[0];
           if (displaced) {
             setStorageKey(displaced, displaced.id);
             this.indexCache.addEventToIndexes(displaced, displaced.id);
@@ -625,9 +627,8 @@ export class NostrIDB<
     const db = await this.getDb();
     const deleted = await deleteEvent(db, eventId, this.indexCache);
 
-    // Remove from in-memory event map, including archived versions of an address
-    this.eventMap.delete(eventId);
-    if (deleted && eventId.includes(":")) this.evictAddress(eventId);
+    // Evict even when nothing was stored yet, e.g. an event still queued
+    this.evictDeleted(eventId);
 
     return deleted;
   }
@@ -649,19 +650,29 @@ export class NostrIDB<
 
     if (deleted) {
       // Remove from in-memory event map
-      const uid = `${kind}:${pubkey}:${identifier ?? ""}`;
-      this.eventMap.delete(uid);
-      this.evictAddress(uid);
+      this.evictDeleted(`${kind}:${pubkey}:${identifier ?? ""}`);
     }
 
     return deleted;
   }
 
-  /** Remove cached archived versions of an address */
-  private evictAddress(uid: string) {
-    if (!this.options.keepHistory) return;
+  /**
+   * Evict a deleted event (by ID or UID) from the event map, with every cached
+   * version of its address: deleting a latest version may promote an older
+   * one to the address key, and deleting a UID removes the whole address.
+   */
+  private evictDeleted(eventId: string) {
+    const addresses = new Set<string>();
+    if (eventId.includes(":")) addresses.add(eventId);
     for (const [key, event] of this.eventMap) {
-      if (key !== uid && getEventUID(event) === uid) this.eventMap.delete(key);
+      if (key !== eventId && event.id !== eventId) continue;
+      this.eventMap.delete(key);
+      if (isAddressKind(event.kind)) addresses.add(getEventUID(event));
+    }
+    if (addresses.size === 0) return;
+    for (const [key, event] of this.eventMap) {
+      if (addresses.has(key) || addresses.has(getEventUID(event)))
+        this.eventMap.delete(key);
     }
   }
 

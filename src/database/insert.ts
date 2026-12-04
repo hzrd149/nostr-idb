@@ -1,7 +1,13 @@
 import { unwrap } from "idb";
 import { startTimer } from "../debug.js";
 import { type StoredEvent, validateEvent } from "../lib/nostr.js";
-import { getEventTags, getEventUID, isAddressKind } from "./common.js";
+import {
+  compareVersions,
+  getEventTags,
+  getEventUID,
+  isAddressKind,
+  isNewerVersion,
+} from "./common.js";
 import type { NostrIDBDatabase, Schema } from "./schema.js";
 
 type Row = Schema["events"]["value"];
@@ -67,7 +73,7 @@ export async function addEvents<TEvent extends StoredEvent>(
       const archive = new Map<string, Row>();
       for (const event of group) {
         const sameEvent = row?.event.id === event.id;
-        if (row && !sameEvent && event.created_at <= row.event.created_at) {
+        if (row && !sameEvent && !isNewerVersion(event, row.event)) {
           // An older version: archive it unless it is already stored
           const existing =
             archive.get(event.id) ??
@@ -108,7 +114,7 @@ export async function addEvents<TEvent extends StoredEvent>(
           .index("address")
           .getAll(uid);
         if (archived.length > maxVersions) {
-          archived.sort((a, b) => b.event.created_at - a.event.created_at);
+          archived.sort((a, b) => compareVersions(a.event, b.event));
           for (const old of archived.slice(Math.max(0, maxVersions)))
             store.delete(old.event.id);
         }
@@ -127,7 +133,7 @@ export async function addEvents<TEvent extends StoredEvent>(
           row &&
           !sameEvent &&
           isAddressKind(event.kind) &&
-          event.created_at <= row.event.created_at
+          !isNewerVersion(event, row.event)
         )
           continue;
         const sidecar = snapshots.has(event.id)

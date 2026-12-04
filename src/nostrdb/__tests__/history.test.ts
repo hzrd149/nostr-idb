@@ -7,7 +7,12 @@ import type { NostrIDBDatabase } from "../../database/schema.js";
 import { createTestEvent, getTestPublicKey } from "../../__tests__/helpers.js";
 
 const profile = (created_at: number) =>
-  createTestEvent({ kind: 0, created_at, content: `v${created_at}` });
+  createTestEvent({
+    kind: 0,
+    created_at,
+    // unique content: identical fields would hash to the same event id
+    content: `v${created_at} ${Math.random()}`,
+  });
 
 describe("NostrIDB keepHistory", () => {
   let db: NostrIDBDatabase;
@@ -102,6 +107,50 @@ describe("NostrIDB keepHistory", () => {
     expect(await db.count("events")).toBe(0);
     expect(nostrDB.eventMap.size).toBe(0);
     expect(await nostrDB.query(filter)).toEqual([]);
+  });
+
+  it("deleteEvent(id) on the latest removes one version and promotes the next", async () => {
+    const [v1, v2, v3] = [profile(1000), profile(2000), profile(3000)];
+    for (const v of [v1, v2, v3]) await nostrDB.add(v);
+    await settle();
+    await nostrDB.query(filter); // warm the event map and index cache
+
+    expect(await nostrDB.deleteEvent(v3.id)).toBe(true);
+    expect((await nostrDB.replaceable(0, pubkey))?.id).toBe(v2.id);
+    expect(ids(await nostrDB.query(filter))).toEqual(ids([v1, v2]));
+    expect(await nostrDB.count(filter)).toBe(2);
+    expect(await nostrDB.event(v3.id)).toBeUndefined();
+  });
+
+  it("keeps the lowest id as latest for equal timestamps", async () => {
+    const [low, high] = [profile(1000), profile(1000)].sort((a, b) =>
+      a.id < b.id ? -1 : 1,
+    );
+    await nostrDB.add(high);
+    await nostrDB.add(low);
+    await settle();
+    expect((await nostrDB.replaceable(0, pubkey))?.id).toBe(low.id);
+    expect(ids(await nostrDB.query(filter))).toEqual(ids([low, high]));
+  });
+
+  it("keeps the lowest id for equal timestamps without history", async () => {
+    const plain = new NostrIDB(
+      await openDB("test-nostrdb-tie-" + Date.now() + Math.random()),
+      { writeInterval: 200, pruneInterval: 100000 },
+    );
+    await new Promise((r) => setTimeout(r, 20));
+    const [low, high] = [profile(1000), profile(1000)].sort((a, b) =>
+      a.id < b.id ? -1 : 1,
+    );
+    // both stay queued together, then both arrive in separate batches
+    await plain.add(high);
+    await plain.add(low);
+    await settle();
+    expect((await plain.replaceable(0, pubkey))?.id).toBe(low.id);
+    await plain.add(high);
+    await settle();
+    expect((await plain.replaceable(0, pubkey))?.id).toBe(low.id);
+    await plain.stop();
   });
 
   it("keeps the latest-only behaviour by default", async () => {
