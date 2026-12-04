@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+### Features
+
+- Add key-only NIP-77 sync inventories to the IndexedDB and worker APIs. The example sync adapter now fetches event bodies on demand for transfers.
+
 ## 6.0.1
 
 ### Performance Improvements

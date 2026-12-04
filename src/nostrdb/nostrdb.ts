@@ -10,6 +10,7 @@ import type { Filter } from "../lib/nostr.js";
 import { IndexCache } from "../cache/index-cache.js";
 import { WriteQueue } from "../cache/write-queue.js";
 import { getEventUID } from "../database/common.js";
+import { getSyncPairsForFilters } from "../database/query-sync.js";
 import {
   deleteAllEvents,
   deleteByFilters,
@@ -392,6 +393,19 @@ export class NostrIDB<
     } finally {
       end();
     }
+  }
+
+  /** Read NIP-77 sync pairs, including pending writes, without warming caches. */
+  async syncPairs(filters: Filter | Filter[]) {
+    const db = await this.getDb();
+    const queue = await this.getWriteQueue();
+    return queue.runExclusive(() =>
+      getSyncPairsForFilters(
+        db,
+        Array.isArray(filters) ? filters : [filters],
+        queue.pendingEvents(),
+      ),
+    );
   }
 
   /** Read a bounded page of committed events without warming caches. */

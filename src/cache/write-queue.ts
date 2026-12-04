@@ -112,6 +112,11 @@ export class WriteQueue<TEvent extends StoredEvent = StoredEvent> {
     }
   }
 
+  /** Snapshot pending entries, including replacements that no longer match a filter. */
+  pendingEvents(): TEvent[] {
+    return this.eventQueue.slice(this.eventQueueHead);
+  }
+
   matchPending(filters: Filter[]) {
     const matches: TEvent[] = [];
     for (let i = this.eventQueueHead; i < this.eventQueue.length; i++) {

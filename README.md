@@ -73,6 +73,7 @@ instrumentation itself adds overhead.
 | `event(id)`                                    | Look up an event by ID.                                            |
 | `replaceable(kind, author, identifier?)`       | Get the latest replaceable event.                                  |
 | `query(filters)`                               | Return matching events as an array.                                |
+| `syncPairs(filters)`                           | Read matching NIP-77 event IDs and timestamps without event bodies. |
 | `count(filters)`                               | Count matching events.                                             |
 | `subscribe(filters, { signal }?)`              | Async generator of stored and newly added events.                  |
 | `supports()`                                   | Return supported optional feature names.                           |
@@ -98,6 +99,16 @@ Time filters such as `{ until: timestamp, limit: 100 }` also match all kinds.
 `until` is inclusive: timestamp-only pagination can repeat events, or skip events
 sharing the boundary timestamp if you subtract one second. Use cursor pagination
 for reliable continuation through timestamp ties.
+
+### NIP-77 sync inventories
+
+`await db.syncPairs({ kinds: [1] })` returns `{ id, created_at }` pairs in
+ascending timestamp and event-ID order. It includes queued writes and applies
+each filter's limit before combining results. IndexedDB reads only index keys,
+even for exact-ID filters and replaceable events. The worker client exposes
+the same API. An applesauce cache or async database adapter can implement its
+`getSyncPairs(filters)` hook by returning `db.syncPairs(filters)` and fetch full
+events only when reconciliation identifies an event to transfer.
 
 ### Cursor pagination and finite traversal
 

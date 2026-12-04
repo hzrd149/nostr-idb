@@ -1,4 +1,5 @@
 import type { QueryPage, QueryPageOptions } from "../database/pagination.js";
+import type { SyncPair } from "../database/query-sync.js";
 import type { Filter, StoredEvent } from "../lib/nostr.js";
 import type { INostrIDB, SubscribeOptions } from "../nostrdb/interface.js";
 import type { EventMetadataOptions } from "../nostrdb/metadata.js";
@@ -253,6 +254,11 @@ export class NostrIDBClient<
 
   supports(): Promise<string[]> {
     return this.call("supports");
+  }
+
+  /** Request a NIP-77 inventory without transferring event bodies. */
+  syncPairs(filters: Filter | Filter[]): Promise<SyncPair[]> {
+    return this.call("syncPairs", filters);
   }
 
   async query(filters: Filter | Filter[]): Promise<TEvent[]> {

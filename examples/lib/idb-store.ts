@@ -10,11 +10,11 @@ type Event = ApplesauceEvent;
  * NIP-77 negentropy sync. It has no `add()` so relay sync() leaves writing
  * received events to the caller, which batches them into IndexedDB.
  *
- * Events loaded while building the inventory are kept in memory so the
- * per-event `getByFilters({ ids })` lookups made while uploading are free.
+ * Inventory reads retain only pairs. Uploads fetch event bodies on demand.
  */
 export class IdbSyncStore implements IAsyncEventStoreRead<Event> {
   private byId = new Map<string, StoredEvent>();
+  private inventoryIds = new Set<string>();
   private inventories = new Map<string, Promise<SyncPair[]>>();
   /** Called once per distinct filter with how long the inventory read took */
   onInventory?: (filter: Filter, pairs: number, ms: number) => void;
@@ -33,10 +33,10 @@ export class IdbSyncStore implements IAsyncEventStoreRead<Event> {
     let pending = this.inventories.get(key);
     if (!pending) {
       const t0 = performance.now();
-      pending = this.nostr.query(list).then((events) => {
-        this.remember(events);
-        this.onInventory?.(list[0], events.length, performance.now() - t0);
-        return events.map((e) => ({ id: e.id, created_at: e.created_at }));
+      pending = this.nostr.syncPairs(list).then((pairs) => {
+        for (const pair of pairs) this.inventoryIds.add(pair.id);
+        this.onInventory?.(list[0], pairs.length, performance.now() - t0);
+        return pairs;
       });
       this.inventories.set(key, pending);
     }
@@ -58,7 +58,7 @@ export class IdbSyncStore implements IAsyncEventStoreRead<Event> {
 
   /** Whether an event id is in the inventories loaded so far */
   has(id: string) {
-    return this.byId.has(id);
+    return this.inventoryIds.has(id) || this.byId.has(id);
   }
 
   getTimeline(filters: ApplesauceFilter | ApplesauceFilter[]) {

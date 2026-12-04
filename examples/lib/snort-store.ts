@@ -101,6 +101,14 @@ export class SnortStore implements INostrIDB {
     return res.filter((e): e is NostrEvent => typeof e === "object");
   }
 
+  /** The comparison backend only exposes full-event REQs. */
+  async syncPairs(filters: Filter | Filter[]) {
+    return (await this.query(filters)).map(({ id, created_at }) => ({
+      id,
+      created_at,
+    }));
+  }
+
   async event(id: string) {
     return (await this.query({ ids: [id] }))[0];
   }

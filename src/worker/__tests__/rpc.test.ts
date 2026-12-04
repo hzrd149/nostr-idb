@@ -65,6 +65,9 @@ describe("NostrIDBClient over a MessageChannel", () => {
     ]);
     expect((await client.event(b.id))?.id).toBe(b.id);
     expect(await client.count({ kinds: [1, 7] })).toBe(2);
+    expect(await client.syncPairs({ kinds: [7] })).toEqual([
+      { id: b.id, created_at: b.created_at },
+    ]);
     expect(await client.supports()).toEqual(await nostr.supports());
 
     expect(await client.deleteEvent(a.id)).toBe(true);

@@ -29,6 +29,7 @@ export const CALL_METHODS = [
   "event",
   "replaceable",
   "count",
+  "syncPairs",
   "supports",
   "query",
   "queryPage",

@@ -1,5 +1,6 @@
 import type { StoredEvent } from "../lib/nostr.js";
 import type { Filter } from "../lib/nostr.js";
+import type { SyncPair } from "../database/query-sync.js";
 import type { QueryPage, QueryPageOptions } from "../database/pagination.js";
 
 /**
@@ -53,6 +54,9 @@ export interface INostrIDB<
 
   /** Get events by filters */
   query(filters: Filter | Filter[]): Promise<TEvent[]>;
+
+  /** Return NIP-77 sync pairs without loading full events. */
+  syncPairs(filters: Filter | Filter[]): Promise<SyncPair[]>;
 
   /** Read a bounded page of committed events, newest first by default. */
   queryPage(

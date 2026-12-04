@@ -33,6 +33,8 @@ describe("exports", () => {
         "getIdsForFilter",
         "getIdsForFilters",
         "getReplaceableEvents",
+        "getSyncPairsForFilter",
+        "getSyncPairsForFilters",
         "iterateEventPages",
         "iterateEvents",
         "openDB",
